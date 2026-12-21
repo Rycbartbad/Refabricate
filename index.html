@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
   <title>Refabricate</title>
   <style>
     :root {
@@ -13,14 +14,19 @@
       --muted: #8b909a;
       --accent: #d4a373;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       background: radial-gradient(circle at 50% 0%, #1c1f25 0%, var(--bg) 55%);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
       min-height: 100vh;
+      min-height: 100dvh;
       line-height: 1.5;
+      padding-left: env(safe-area-inset-left);
+      padding-right: env(safe-area-inset-right);
     }
+    body.modal-open { overflow: hidden; }
     header {
       max-width: 1180px;
       margin: 0 auto;
@@ -73,6 +79,9 @@
     .modal-backdrop.open { display: flex; }
     .modal {
       width: min(94vw, 1080px);
+      max-height: 94dvh;
+      display: flex;
+      flex-direction: column;
       background: var(--surface);
       border: none;
       border-radius: 16px;
@@ -81,33 +90,41 @@
     }
     .modal-bar {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 13px 18px;
-      border-bottom: none;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      flex-shrink: 0;
     }
     .modal-title {
       display: flex;
       align-items: center;
       gap: 9px;
+      min-width: 0;
       font-size: 0.96rem;
       font-weight: 600;
+    }
+    .modal-title span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .modal-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      flex-shrink: 0;
     }
     .icon-btn {
-      width: 30px;
-      height: 30px;
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
       border: none;
       background: transparent;
       color: var(--muted);
-      font-size: 1.2rem;
+      font-size: 1.25rem;
       line-height: 1;
       cursor: pointer;
       display: inline-flex;
@@ -120,41 +137,72 @@
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 5px 10px;
+      padding: 6px 10px;
       border-radius: 999px;
-      font-size: 0.8rem;
+      font-size: 0.82rem;
       text-decoration: none;
+      white-space: nowrap;
       transition: background 0.18s, color 0.18s;
     }
     .modal-wgsl-link:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
     .canvas-box {
       position: relative;
       width: 100%;
-      height: min(82vh, 720px);
+      height: min(80dvh, 720px);
       background: #23252a;
       user-select: none;
+      -webkit-user-select: none;
       touch-action: none;
+      overflow: hidden;
     }
     #viewer-canvas {
       width: 100%;
       height: 100%;
       display: block;
       cursor: grab;
+      touch-action: none;
     }
     #viewer-canvas:active { cursor: grabbing; }
+    .viewer-hint {
+      position: absolute;
+      left: 50%;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(17, 18, 20, 0.72);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      color: #c7cbd4;
+      font-size: 0.76rem;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 0.35s ease;
+    }
+    .viewer-hint.hidden { opacity: 0; }
     .modal-fallback {
       position: absolute;
       inset: 0;
       display: none;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
+      gap: 10px;
+      padding: 16px;
       background: #181a1e;
     }
     .modal-fallback img {
       max-width: 100%;
-      max-height: 100%;
+      max-height: calc(100% - 28px);
       object-fit: contain;
       display: block;
+      border-radius: 8px;
+    }
+    .fallback-note {
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-align: center;
     }
     .modal-status {
       position: absolute;
@@ -201,7 +249,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
       gap: 22px;
     }
     .card {
@@ -211,9 +259,12 @@
       overflow: hidden;
       transition: transform 0.25s ease, border-color 0.25s ease;
     }
-    .card:hover {
-      transform: translateY(-4px);
-      border-color: #3d424d;
+    @media (hover: hover) {
+      .card:hover {
+        transform: translateY(-4px);
+        border-color: #3d424d;
+      }
+      .card:hover .thumb-wrap img { transform: scale(1.03); }
     }
     .thumb-wrap {
       aspect-ratio: 1 / 1;
@@ -238,8 +289,9 @@
       color: var(--muted);
       font-size: 0.86rem;
       letter-spacing: 0.02em;
+      text-align: center;
+      padding: 12px;
     }
-    .card:hover .thumb-wrap img { transform: scale(1.03); }
     .meta {
       padding: 16px 18px 14px;
       display: flex;
@@ -280,7 +332,97 @@
       text-align: center;
       color: var(--muted);
       font-size: 0.84rem;
-      padding: 0 24px 40px;
+      padding: 0 24px max(40px, env(safe-area-inset-bottom));
+    }
+
+    /* Mobile & Tablet Responsive Layout */
+    @media (max-width: 768px) {
+      header {
+        padding: calc(24px + env(safe-area-inset-top)) 16px 16px;
+        align-items: center;
+        gap: 12px;
+      }
+      .brand h1 { font-size: 1.7rem; }
+      .brand p { font-size: 0.88rem; margin-top: 4px; }
+      .btn { padding: 8px 14px; font-size: 0.82rem; }
+
+      .filters {
+        margin: 0 auto 16px;
+        padding: 0 16px 4px;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+      }
+      .filters::-webkit-scrollbar { display: none; }
+      .filter-btn {
+        flex-shrink: 0;
+        padding: 8px 14px;
+        font-size: 0.83rem;
+        min-height: 36px;
+      }
+
+      main { padding: 0 14px 48px; }
+      .grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .card { border-radius: 13px; }
+      .meta {
+        padding: 11px 11px 8px;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .meta h2 { font-size: 0.9rem; line-height: 1.3; }
+      .meta .sub {
+        font-size: 0.76rem;
+        line-height: 1.35;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .tag { font-size: 0.65rem; padding: 2px 7px; }
+      .card-footer {
+        padding: 0 11px 11px;
+        font-size: 0.73rem;
+        gap: 6px;
+        white-space: nowrap;
+      }
+
+      /* Full-screen immersive preview modal on mobile */
+      .modal-backdrop {
+        padding: 0;
+        background: #111214;
+        backdrop-filter: none;
+      }
+      .modal {
+        width: 100%;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+        box-shadow: none;
+      }
+      .modal-bar {
+        padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+      }
+      .modal-title { font-size: 0.94rem; }
+      .icon-btn { width: 40px; height: 40px; font-size: 1.35rem; }
+      .modal-wgsl-link { padding: 7px 10px; font-size: 0.78rem; }
+      .canvas-box {
+        flex: 1;
+        height: auto;
+        min-height: 0;
+      }
+      .viewer-hint {
+        font-size: 0.72rem;
+        padding: 5px 11px;
+      }
+      footer { padding: 0 16px max(28px, env(safe-area-inset-bottom)); font-size: 0.8rem; }
+    }
+
+    @media (max-width: 359px) {
+      .grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -316,14 +458,17 @@
         </div>
         <div class="modal-actions">
           <a class="modal-wgsl-link" id="modal-wgsl" href="https://github.com/Rycbartbad/Refabricate" target="_blank" rel="noopener">View WGSL ↗</a>
+          <button class="icon-btn" id="modal-reset" type="button" aria-label="Reset view" title="Reset view">↺</button>
           <button class="icon-btn" id="modal-close" type="button" aria-label="Close">×</button>
         </div>
       </div>
       <div class="canvas-box">
         <canvas id="viewer-canvas"></canvas>
+        <div class="viewer-hint" id="viewer-hint">Drag to orbit · Scroll to zoom</div>
         <div class="modal-status" id="modal-status">Loading WGSL shader...</div>
         <div class="modal-fallback" id="modal-fallback">
           <img id="fallback-img" src="" alt="" />
+          <div class="fallback-note" id="fallback-note">Static preview · WebGPU unavailable on this browser</div>
         </div>
       </div>
     </div>
@@ -419,11 +564,14 @@
     const modal = document.getElementById("preview-modal");
     const stageName = document.getElementById("stage-name");
     const modalWgsl = document.getElementById("modal-wgsl");
+    const modalReset = document.getElementById("modal-reset");
     const modalClose = document.getElementById("modal-close");
     const modalStatus = document.getElementById("modal-status");
     const modalFallback = document.getElementById("modal-fallback");
     const fallbackImg = document.getElementById("fallback-img");
+    const viewerHint = document.getElementById("viewer-hint");
     const canvas = document.getElementById("viewer-canvas");
+    const isCoarsePointer = () => window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 
     function categoryRank(cat) {
       const idx = CATEGORY_ORDER.indexOf(cat);
@@ -707,6 +855,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     async function loadMaterialIntoGpu(asset) {
       const seq = ++loadSeq;
       modalFallback.style.display = "none";
+      modalReset.style.display = "none";
+      viewerHint.classList.add("hidden");
       modalStatus.style.display = "flex";
       modalStatus.textContent = "Loading WGSL shader...";
 
@@ -798,11 +948,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         currentAssetSrc = asset.src;
         modalStatus.style.display = "none";
+        modalReset.style.display = "inline-flex";
+        showViewerHint();
         requestRender();
       } catch (err) {
         console.error(err);
         if (seq !== loadSeq) return;
         modalStatus.style.display = "none";
+        modalReset.style.display = "none";
+        viewerHint.classList.add("hidden");
         if (asset.img) {
           fallbackImg.src = asset.img;
           fallbackImg.alt = asset.title;
@@ -814,10 +968,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       }
     }
 
+    function getDefaultZoom() {
+      const w = Math.max(canvas.clientWidth, 1);
+      const h = Math.max(canvas.clientHeight, 1);
+      const aspect = w / h;
+      // Fit the full 3D sphere horizontally inside portrait mobile viewports
+      return aspect < 0.92 ? Math.min(2.3, 0.96 / aspect) : 1.0;
+    }
+
+    let hintTimer = 0;
+    function showViewerHint() {
+      viewerHint.textContent = isCoarsePointer()
+        ? "Drag to orbit · Pinch to zoom · Double-tap to reset"
+        : "Drag to orbit · Scroll to zoom · Double-click to reset";
+      viewerHint.classList.remove("hidden");
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => viewerHint.classList.add("hidden"), 3200);
+    }
+
+    function hideViewerHint() {
+      clearTimeout(hintTimer);
+      viewerHint.classList.add("hidden");
+    }
+
+    function resetCamera() {
+      quat = [0, 0, 0, 1];
+      zoom = getDefaultZoom();
+      requestRender();
+    }
+
     function draw() {
       rafPending = false;
       if (!gpu || !gpu.pipeline || !modal.classList.contains("open")) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const maxDpr = isCoarsePointer() ? 1.75 : 2;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
       const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -875,35 +1059,95 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       stageName.textContent = asset.title;
       modalWgsl.href = REPO_BLOB + asset.src;
       modal.classList.add("open");
+      document.body.classList.add("modal-open");
+      activePointers.clear();
+      pinchDist = 0;
       if (currentAssetSrc !== asset.src) {
         quat = [0, 0, 0, 1];
-        zoom = 1.0;
+        zoom = getDefaultZoom();
         loadMaterialIntoGpu(asset);
       } else {
+        modalReset.style.display = gpu && gpu.pipeline ? "inline-flex" : "none";
+        if (gpu && gpu.pipeline) showViewerHint();
         requestRender();
       }
     }
 
     function closePreview() {
       modal.classList.remove("open");
+      document.body.classList.remove("modal-open");
+      activePointers.clear();
+      pinchDist = 0;
+      dragging = false;
+      hideViewerHint();
     }
 
+    modalReset.addEventListener("click", () => {
+      hideViewerHint();
+      resetCamera();
+    });
     modalClose.addEventListener("click", closePreview);
     modal.addEventListener("click", e => { if (e.target === modal) closePreview(); });
     document.addEventListener("keydown", e => { if (e.key === "Escape") closePreview(); });
 
+    const activePointers = new Map();
+    let pinchDist = 0;
+    let tapStartTime = 0;
+    let tapStartX = 0;
+    let tapStartY = 0;
+    let tapMoved = false;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+
+    function currentPinchDistance() {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) return 0;
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
+
     canvas.addEventListener("pointerdown", e => {
-      dragging = true;
-      lastX = e.clientX;
-      lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 1) {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        tapStartTime = performance.now();
+        tapStartX = e.clientX;
+        tapStartY = e.clientY;
+        tapMoved = false;
+      } else {
+        dragging = false;
+        tapMoved = true;
+        pinchDist = currentPinchDistance();
+      }
     });
+
     canvas.addEventListener("pointermove", e => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size >= 2) {
+        const dist = currentPinchDistance();
+        if (pinchDist > 4 && dist > 4) {
+          hideViewerHint();
+          zoom = Math.min(3.0, Math.max(0.45, zoom * (pinchDist / dist)));
+          requestRender();
+        }
+        pinchDist = dist;
+        return;
+      }
+
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
+      if (Math.hypot(e.clientX - tapStartX, e.clientY - tapStartY) > 8) {
+        tapMoved = true;
+        hideViewerHint();
+      }
       const h = Math.max(canvas.clientHeight, 1);
       const z = Math.max(zoom, 0.45);
       // Exact 1:1 perspective-matched arcball drag copied from src/main.rs
@@ -914,20 +1158,55 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       quat = qNorm(qMul(quat, qMul(qY, qX)));
       requestRender();
     });
-    canvas.addEventListener("pointerup", () => { dragging = false; });
-    canvas.addEventListener("pointercancel", () => { dragging = false; });
+
+    function endPointer(e) {
+      if (!activePointers.has(e.pointerId)) return;
+      const wasSingle = activePointers.size === 1;
+      activePointers.delete(e.pointerId);
+
+      if (wasSingle && e.pointerType === "touch" && !tapMoved && performance.now() - tapStartTime < 280) {
+        const now = performance.now();
+        if (now - lastTapTime < 320 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 28) {
+          hideViewerHint();
+          resetCamera();
+          lastTapTime = 0;
+        } else {
+          lastTapTime = now;
+          lastTapX = e.clientX;
+          lastTapY = e.clientY;
+        }
+      }
+
+      if (activePointers.size === 1) {
+        const remaining = activePointers.values().next().value;
+        dragging = true;
+        lastX = remaining.x;
+        lastY = remaining.y;
+        pinchDist = 0;
+      } else {
+        dragging = false;
+        pinchDist = activePointers.size >= 2 ? currentPinchDistance() : 0;
+      }
+    }
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
+      hideViewerHint();
       const scroll = -e.deltaY / 60.0;
       zoom = Math.min(3.0, Math.max(0.45, zoom * (1.0 - scroll * 0.12)));
       requestRender();
     }, { passive: false });
     canvas.addEventListener("dblclick", () => {
-      quat = [0, 0, 0, 1];
-      zoom = 1.0;
-      requestRender();
+      hideViewerHint();
+      resetCamera();
     });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => requestRender()).observe(canvas);
+    }
     window.addEventListener("resize", requestRender);
+    window.addEventListener("orientationchange", () => setTimeout(requestRender, 120));
   </script>
 </body>
 </html>
