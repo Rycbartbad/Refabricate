@@ -58,34 +58,64 @@
     }
     .btn:hover { border-color: #464b57; background: #202329; }
 
-    /* Interactive unified preview stage */
-    .stage-wrap {
-      max-width: 1180px;
-      margin: 0 auto 38px;
-      padding: 0 24px;
+    /* Floating 3D Preview Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 9, 11, 0.86);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 200;
     }
-    .stage {
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(92vw, 760px);
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 18px;
       overflow: hidden;
+      box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65);
     }
-    .stage-bar {
+    .modal-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 14px 18px;
+      gap: 10px;
+      padding: 13px 16px;
       border-bottom: 1px solid var(--border);
     }
-    .stage-title {
+    .modal-title {
       display: flex;
       align-items: center;
-      gap: 10px;
-      font-size: 0.92rem;
+      gap: 9px;
+      font-size: 0.96rem;
       font-weight: 600;
     }
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font-size: 1.05rem;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.18s, border-color 0.18s;
+    }
+    .icon-btn:hover { background: #262a33; border-color: #464b57; }
     .dot-live {
       width: 8px;
       height: 8px;
@@ -93,32 +123,10 @@
       background: #4ade80;
       box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
     }
-    .stage-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .pill {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      padding: 5px 12px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      cursor: pointer;
-      transition: all 0.18s;
-    }
-    .pill:hover { color: var(--text); border-color: #464b57; }
-    .pill.active {
-      background: var(--text);
-      color: #111214;
-      border-color: var(--text);
-      font-weight: 600;
-    }
     .canvas-box {
       position: relative;
       width: 100%;
-      height: clamp(360px, 52vh, 520px);
+      height: min(68vh, 540px);
       background: #23252a;
       user-select: none;
       touch-action: none;
@@ -223,7 +231,7 @@
       aspect-ratio: 1 / 1;
       overflow: hidden;
       background: #23252a;
-      cursor: zoom-in;
+      cursor: pointer;
     }
     .thumb-wrap img {
       width: 100%;
@@ -321,32 +329,12 @@
   <header>
     <div class="brand">
       <h1>Refabricate</h1>
-      <p>Procedural asset library built with Rust, wgpu, and WGSL. Drag the unified preview sphere below to inspect materials in real time.</p>
+      <p>Procedural asset library built with Rust, wgpu, and WGSL. Click any material card to open the interactive 3D preview.</p>
     </div>
     <div class="header-links">
       <a class="btn" href="https://github.com/Rycbartbad/Refabricate" target="_blank" rel="noopener">GitHub Repo ↗</a>
     </div>
   </header>
-
-  <section class="stage-wrap" id="preview-stage">
-    <div class="stage">
-      <div class="stage-bar">
-        <div class="stage-title">
-          <span class="dot-live"></span>
-          <span id="stage-name">Terrazzo Gray White</span>
-        </div>
-        <div class="stage-pills" id="stage-pills"></div>
-      </div>
-      <div class="canvas-box">
-        <canvas id="viewer-canvas"></canvas>
-        <div class="webgl-fallback" id="webgl-fallback">WebGL2 is unavailable in this browser. Browse the rendered previews below.</div>
-        <div class="canvas-hud">
-          <span class="hud-chip">Drag to orbit | Scroll to zoom | Double-click to reset</span>
-          <button class="hud-chip hud-btn" id="reset-view" type="button">Reset View</button>
-        </div>
-      </div>
-    </div>
-  </section>
 
   <nav class="filters" aria-label="Material categories">
     <div class="filter-group">
@@ -361,12 +349,30 @@
     <section class="grid" id="gallery-grid"></section>
   </main>
 
-  <div class="lightbox" id="lightbox">
-    <img id="lb-img" src="" alt="" />
-    <div class="lightbox-cap" id="lb-cap"></div>
+  <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-label="Interactive 3D Preview">
+    <div class="modal">
+      <div class="modal-bar">
+        <div class="modal-title">
+          <span class="dot-live"></span>
+          <span id="stage-name">Terrazzo Gray White</span>
+        </div>
+        <div class="modal-actions">
+          <a class="btn" id="modal-wgsl" href="https://github.com/Rycbartbad/Refabricate" target="_blank" rel="noopener" style="padding:5px 12px;font-size:0.78rem;">View WGSL ↗</a>
+          <button class="icon-btn" id="modal-close" type="button" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div class="canvas-box">
+        <canvas id="viewer-canvas"></canvas>
+        <div class="webgl-fallback" id="webgl-fallback">WebGL2 is unavailable in this browser.</div>
+        <div class="canvas-hud">
+          <span class="hud-chip">Drag to orbit | Scroll to zoom | Double-click to reset</span>
+          <button class="hud-chip hud-btn" id="reset-view" type="button">Reset View</button>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <footer>Refabricate | Rust + wgpu + WGSL | Interactive WebGL2 unified studio preview</footer>
+  <footer>Refabricate | MIT License</footer>
 
   <script>
     const REPO = "https://github.com/Rycbartbad/Refabricate/blob/main/";
@@ -429,42 +435,40 @@
 
     let activeMat = 0;
 
-    // Build pills
-    const pillsEl = document.getElementById("stage-pills");
+    const modal = document.getElementById("preview-modal");
     const stageName = document.getElementById("stage-name");
-    ASSETS.forEach(a => {
-      const btn = document.createElement("button");
-      btn.className = "pill" + (a.id === activeMat ? " active" : "");
-      btn.textContent = a.short;
-      btn.dataset.id = a.id;
-      btn.addEventListener("click", () => selectMaterial(a.id, false));
-      pillsEl.appendChild(btn);
-    });
+    const modalWgsl = document.getElementById("modal-wgsl");
+    const modalClose = document.getElementById("modal-close");
 
-    function selectMaterial(id, scrollToStage) {
+    function openPreview(id) {
       activeMat = id;
       const a = ASSETS.find(x => x.id === id);
       stageName.textContent = a.title;
-      pillsEl.querySelectorAll(".pill").forEach(p => {
-        p.classList.toggle("active", Number(p.dataset.id) === id);
-      });
-      if (scrollToStage) {
-        document.getElementById("preview-stage").scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      modalWgsl.href = REPO + a.src;
+      modal.classList.add("open");
       requestRender();
     }
 
+    function closePreview() {
+      modal.classList.remove("open");
+    }
+
+    modalClose.addEventListener("click", closePreview);
+    modal.addEventListener("click", e => {
+      if (e.target === modal) closePreview();
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") closePreview();
+    });
+
     // Build gallery grid
     const grid = document.getElementById("gallery-grid");
-    const lightbox = document.getElementById("lightbox");
-    const lbImg = document.getElementById("lb-img");
-    const lbCap = document.getElementById("lb-cap");
 
     function renderGrid(filter) {
       const items = filter === "all" ? ASSETS : ASSETS.filter(a => a.cat === filter);
       grid.innerHTML = items.map(a => `
         <article class="card">
-          <div class="thumb-wrap" data-img="${a.img}" data-title="${a.title}">
+          <div class="thumb-wrap" data-mat="${a.id}">
             <img src="${a.img}" alt="${a.title}" loading="lazy" />
           </div>
           <div class="meta">
@@ -484,16 +488,8 @@
         </article>
       `).join("");
 
-      grid.querySelectorAll(".thumb-wrap").forEach(el => {
-        el.addEventListener("click", () => {
-          lbImg.src = el.dataset.img;
-          lbCap.textContent = el.dataset.title;
-          lightbox.classList.add("open");
-        });
-      });
-
-      grid.querySelectorAll(".preview-link").forEach(el => {
-        el.addEventListener("click", () => selectMaterial(Number(el.dataset.mat), true));
+      grid.querySelectorAll(".thumb-wrap, .preview-link").forEach(el => {
+        el.addEventListener("click", () => openPreview(Number(el.dataset.mat)));
       });
     }
 
@@ -505,8 +501,6 @@
       });
     });
 
-    lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
-    document.addEventListener("keydown", e => { if (e.key === "Escape") lightbox.classList.remove("open"); });
     renderGrid("all");
 
     // =========================================================================
