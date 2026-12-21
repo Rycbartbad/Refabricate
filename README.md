@@ -30,9 +30,11 @@ shaders/
 │   │   └── white_black.wgsl      # White base with black aggregate
 │   ├── fabric/
 │   │   └── jersey_cloth.wgsl     # Weft-knit jersey cloth
-│   └── tile/
-│       ├── glazed_wall_tile.wgsl           # Glazed ceramic wall tile
-│       └── matte_speckled_strip_tile.wgsl  # 1:4 unglazed speckled strip tile
+│   ├── tile/
+│   │   ├── glazed_wall_tile.wgsl           # Glazed ceramic wall tile
+│   │   └── matte_speckled_strip_tile.wgsl  # 1:4 unglazed speckled strip tile
+│   └── wood/
+│       └── lacquered_red_handrail.wgsl     # Red alkyd-lacquered wood handrail
 ├── geometry/                     # Procedural geometry
 │   └── terrazzo_floor.wgsl       # Terrazzo floor bays with brass strips
 ├── scenes/                       # Preview scenes
