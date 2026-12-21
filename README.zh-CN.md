@@ -6,7 +6,7 @@
 
 ## 在线画廊
 
-**[浏览交互式材质画廊](http://rycbartbad.top/Refabricate/)**
+**[浏览交互式材质画廊](https://rycbartbad.top/Refabricate/)**
 
 | 水磨石 灰底白石 | 水磨石 白底彩石 | 水磨石 白底黑石 |
 | :---: | :---: | :---: |
