@@ -80,6 +80,10 @@ struct Uniforms {
 };
 ```
 
+## 参与贡献
+
+请参阅 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
+
 ## 开源协议
 
 [MIT](LICENSE)

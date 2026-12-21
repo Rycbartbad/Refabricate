@@ -1,0 +1,34 @@
+# Contributing to Refabricate
+
+[English](CONTRIBUTING.md) | [简体中文](CONTRIBUTING.zh-CN.md)
+
+Thanks for contributing to Refabricate.
+
+## Principles
+
+- Model assets from real-world manufacturing processes and physics rather than stacking arbitrary noise.
+- Reuse shared helpers in `shaders/core/` (`noise.wgsl`, `pbr.wgsl`) instead of duplicating functions.
+- Keep non-periodic macro effects (wear, grime, stains, sparse dust) in `fs_main` using world space or 3D object space (`Nrot`). Do not bake them into repeating tile textures.
+
+## Directory Layout and Naming
+
+- Materials: `shaders/materials/<category>/<snake_case>.wgsl`
+- Geometry: `shaders/geometry/<snake_case>.wgsl`
+- Scenes: `shaders/scenes/<snake_case>.wgsl`
+- Use lowercase English `snake_case` filenames.
+- Include shared modules with `// #include "core/noise.wgsl"` and `// #include "core/pbr.wgsl"`.
+
+## Preview and Comparison
+
+- Do not commit large images under `preview/` to `main` (ignored by `.gitignore`).
+- For every new or visually updated material, render a unified single-sphere `2048x2048` preview with `export_8k`.
+- In your Pull Request description, provide **one real-world reference photo and one rendered preview image** side by side for visual review.
+
+## Pull Request Checklist
+
+- [ ] Renders cleanly with `cargo run -- <shader_path>` and zero WGSL validation errors.
+- [ ] Normals, lighting, and shadows rotate consistently under quaternion orbit.
+- [ ] No obvious seams, quantization banding, or grazing-angle moire.
+- [ ] Includes **one real reference photo + one rendered preview image** in the PR.
+- [ ] Updated `README.md` and `README.zh-CN.md` if adding a new asset.
+- [ ] Conventional commit prefix (`feat(tile): ...`, `fix: ...`, `docs: ...`).
