@@ -16,6 +16,10 @@ Procedural asset library built with `wgpu` and `WGSL`.
 | :---: | :---: | :---: |
 | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="Glazed Wall Tile" />](shaders/materials/tile/glazed_wall_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="Matte Speckled Strip Tile" />](shaders/materials/tile/matte_speckled_strip_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="Jersey Cloth" />](shaders/materials/fabric/jersey_cloth.wgsl) |
 
+| Lacquered Red Handrail | | |
+| :---: | :---: | :---: |
+| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="Lacquered Red Handrail" />](shaders/materials/wood/lacquered_red_handrail.wgsl) | | |
+
 ## Structure
 
 ```text

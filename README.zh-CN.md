@@ -16,6 +16,10 @@
 | :---: | :---: | :---: |
 | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="纯色釉面墙砖" />](shaders/materials/tile/glazed_wall_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="哑光灰麻点条形砖" />](shaders/materials/tile/matte_speckled_strip_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="佳积布" />](shaders/materials/fabric/jersey_cloth.wgsl) |
 
+| 红漆实木扶手 | | |
+| :---: | :---: | :---: |
+| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="红漆实木扶手" />](shaders/materials/wood/lacquered_red_handrail.wgsl) | | |
+
 ## 目录结构
 
 ```text

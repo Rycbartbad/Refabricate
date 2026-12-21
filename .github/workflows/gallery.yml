@@ -1,0 +1,61 @@
+name: Validate & Sync Gallery
+
+on:
+  pull_request:
+    paths:
+      - "shaders/**/*.wgsl"
+      - "scripts/sync_gallery.py"
+      - ".github/workflows/gallery.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "shaders/**/*.wgsl"
+      - "scripts/sync_gallery.py"
+      - ".github/workflows/gallery.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate WGSL includes
+        run: python scripts/sync_gallery.py
+
+  sync-gallery:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main-src
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Update assets.json manifest
+        working-directory: main-src
+        run: python scripts/sync_gallery.py --manifest ../gh-pages/assets.json --images-dir ../gh-pages/images
+      - name: Commit & push gh-pages if changed
+        working-directory: gh-pages
+        run: |
+          if [ -n "$(git status --porcelain assets.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets.json
+            git commit -m "chore(gallery): sync assets.json from main"
+            git push
+          else
+            echo "assets.json is already up to date."
+          fi
