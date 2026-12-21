@@ -10,6 +10,7 @@ on:
     paths:
       - "shaders/**/*.wgsl"
       - "scripts/sync_gallery.py"
+      - "scripts/validate_webgpu.py"
       - ".github/workflows/gallery.yml"
   workflow_dispatch:
 
@@ -26,6 +27,14 @@ jobs:
           python-version: "3.12"
       - name: Validate WGSL includes
         run: python scripts/sync_gallery.py
+      - name: Ensure Chromium WebGPU runner dependencies
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y xvfb
+          fi
+          google-chrome --version
+      - name: Validate WGSL in Chromium WebGPU (Tint)
+        run: xvfb-run -a python scripts/validate_webgpu.py --swiftshader
 
   sync-gallery:
     needs: validate

@@ -425,9 +425,9 @@ fn eval_wood_dents_3d(nrot: vec3<f32>, scale: f32, prob: f32, seed: vec3<f32>) -
 
 // 4b) 整数位混合 3D 晶格哈希与 C2 五次平滑值噪声（彻底避免浮点 FMA 收缩引发 fract 跳变，专供有限差分法线求导）
 fn hash31_int(ip: vec3<i32>) -> f32 {
-    var h = bitcast<u32>(ip.x) * 374761393u
-          ^ bitcast<u32>(ip.y) * 668265263u
-          ^ bitcast<u32>(ip.z) * 2147483647u;
+    var h = (bitcast<u32>(ip.x) * 374761393u)
+          ^ (bitcast<u32>(ip.y) * 668265263u)
+          ^ (bitcast<u32>(ip.z) * 2147483647u);
     h = (h ^ (h >> 13u)) * 1274126177u;
     h = h ^ (h >> 16u);
     return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
