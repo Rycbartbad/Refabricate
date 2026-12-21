@@ -72,12 +72,12 @@
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: min(92vw, 760px);
+      width: min(94vw, 1080px);
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 18px;
+      border: none;
+      border-radius: 16px;
       overflow: hidden;
-      box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65);
+      box-shadow: 0 28px 90px rgba(0, 0, 0, 0.72);
     }
     .modal-bar {
       display: flex;
@@ -85,8 +85,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 13px 16px;
-      border-bottom: 1px solid var(--border);
+      padding: 13px 18px;
+      border-bottom: none;
     }
     .modal-title {
       display: flex;
@@ -126,7 +126,7 @@
     .canvas-box {
       position: relative;
       width: 100%;
-      height: min(68vh, 560px);
+      height: min(82vh, 720px);
       background: #23252a;
       user-select: none;
       touch-action: none;
@@ -313,7 +313,7 @@
     </div>
   </div>
 
-  <footer>Refabricate | MIT License</footer>
+  <footer>Refabricate | MITNC-1.0 License</footer>
 
   <script>
     const RAW_BASE = "https://raw.githubusercontent.com/Rycbartbad/Refabricate/main/";
