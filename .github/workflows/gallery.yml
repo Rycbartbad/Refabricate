@@ -2,10 +2,8 @@ name: Validate & Sync Gallery
 
 on:
   pull_request:
-    paths:
-      - "shaders/**/*.wgsl"
-      - "scripts/sync_gallery.py"
-      - ".github/workflows/gallery.yml"
+    branches:
+      - main
   push:
     branches:
       - main
@@ -16,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
@@ -32,6 +30,8 @@ jobs:
   sync-gallery:
     needs: validate
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
