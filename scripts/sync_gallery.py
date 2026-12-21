@@ -59,6 +59,8 @@ def build_manifest(existing_images_dir: Path | None) -> list[dict]:
             title = "Glazed Wall Tile"
         elif stem == "matte_speckled_strip_tile":
             title = "Matte Speckled Strip Tile"
+        elif stem == "hammered_black_paint":
+            title = "Hammered Black Paint"
         assets.append({
             "id": len(assets),
             "title": title,
