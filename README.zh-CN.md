@@ -30,9 +30,11 @@ shaders/
 │   │   └── white_black.wgsl      # 白底黑石水磨石
 │   ├── fabric/
 │   │   └── jersey_cloth.wgsl     # 佳积布（连续纬编线圈场、微尘与磨损）
-│   └── tile/
-│       ├── glazed_wall_tile.wgsl           # 纯色釉面墙砖
-│       └── matte_speckled_strip_tile.wgsl  # 哑光灰麻点条形砖（1:4）
+│   ├── tile/
+│   │   ├── glazed_wall_tile.wgsl           # 纯色釉面墙砖
+│   │   └── matte_speckled_strip_tile.wgsl  # 哑光灰麻点条形砖（1:4）
+│   └── wood/
+│       └── lacquered_red_handrail.wgsl     # 深枣红厚涂木器漆实木扶手
 ├── geometry/                     # 程序化几何与建筑构件
 │   └── terrazzo_floor.wgsl       # 水磨石分格地面与黄铜分隔条
 ├── scenes/                       # 通用预览场景
