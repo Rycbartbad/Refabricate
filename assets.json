@@ -8,9 +8,9 @@
   },
   {
     "id": 1,
-    "title": "Metal Hammered Black Paint",
+    "title": "Hammered Black Paint",
     "cat": "metal",
-    "img": "",
+    "img": "images/hammered_black_paint.webp",
     "src": "shaders/materials/metal/hammered_black_paint.wgsl"
   },
   {

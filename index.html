@@ -228,6 +228,17 @@
       display: block;
       transition: transform 0.45s ease;
     }
+    .thumb-placeholder {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 38% 32%, #343842 0%, #1c1e24 68%, #15171b 100%);
+      color: var(--muted);
+      font-size: 0.86rem;
+      letter-spacing: 0.02em;
+    }
     .card:hover .thumb-wrap img { transform: scale(1.03); }
     .meta {
       padding: 16px 18px 14px;
@@ -284,12 +295,13 @@
     </div>
   </header>
 
-  <nav class="filters" aria-label="Material categories">
-    <button class="filter-btn active" data-filter="all">All (7)</button>
+  <nav class="filters" id="filter-nav" aria-label="Material categories">
+    <button class="filter-btn active" data-filter="all">All (8)</button>
     <button class="filter-btn" data-filter="terrazzo">Terrazzo (3)</button>
     <button class="filter-btn" data-filter="tile">Tile (2)</button>
     <button class="filter-btn" data-filter="fabric">Fabric (1)</button>
     <button class="filter-btn" data-filter="wood">Wood (1)</button>
+    <button class="filter-btn" data-filter="metal">Metal (1)</button>
   </nav>
 
   <main>
@@ -322,11 +334,22 @@
   <script>
     const RAW_BASE = "https://raw.githubusercontent.com/Rycbartbad/Refabricate/main/";
     const REPO_BLOB = "https://github.com/Rycbartbad/Refabricate/blob/main/";
-    const ASSETS = [
+    const CATEGORY_ORDER = ["terrazzo", "tile", "fabric", "wood", "metal"];
+    const ASSET_SUBS = {
+      "shaders/materials/terrazzo/gray_white.wgsl": "3D volumetric Voronoi chips, cement base, grinding scratches",
+      "shaders/materials/terrazzo/white_color.wgsl": "Warm ivory matrix with multi-hue marble and quartz aggregate",
+      "shaders/materials/terrazzo/white_black.wgsl": "High-contrast ivory cement with dark basalt aggregate",
+      "shaders/materials/tile/glazed_wall_tile.wgsl": "Kiln warp, orange-peel glaze, slim white cement grout and wear",
+      "shaders/materials/tile/matte_speckled_strip_tile.wgsl": "1:4 unglazed gray body, iron specks and recessed cement joints",
+      "shaders/materials/fabric/jersey_cloth.wgsl": "Continuous weft-knit loop field, multi-filament twist and dust",
+      "shaders/materials/wood/lacquered_red_handrail.wgsl": "Thick red alkyd lacquer over solid wood grain with hairline checks",
+      "shaders/materials/metal/hammered_black_paint.wgsl": "Matte dark charcoal antirust paint with sagging runs and blisters"
+    };
+    const FALLBACK_ASSETS = [
       {
         id: 0,
         title: "Terrazzo Gray White",
-        sub: "3D volumetric Voronoi chips, cement base, grinding scratches",
+        sub: ASSET_SUBS["shaders/materials/terrazzo/gray_white.wgsl"],
         cat: "terrazzo",
         img: "images/terrazzo_gray_white.webp",
         src: "shaders/materials/terrazzo/gray_white.wgsl"
@@ -334,7 +357,7 @@
       {
         id: 1,
         title: "Terrazzo White Color",
-        sub: "Warm ivory matrix with multi-hue marble and quartz aggregate",
+        sub: ASSET_SUBS["shaders/materials/terrazzo/white_color.wgsl"],
         cat: "terrazzo",
         img: "images/terrazzo_white_color.webp",
         src: "shaders/materials/terrazzo/white_color.wgsl"
@@ -342,7 +365,7 @@
       {
         id: 2,
         title: "Terrazzo White Black",
-        sub: "High-contrast ivory cement with dark basalt aggregate",
+        sub: ASSET_SUBS["shaders/materials/terrazzo/white_black.wgsl"],
         cat: "terrazzo",
         img: "images/terrazzo_white_black.webp",
         src: "shaders/materials/terrazzo/white_black.wgsl"
@@ -350,7 +373,7 @@
       {
         id: 3,
         title: "Glazed Wall Tile",
-        sub: "Kiln warp, orange-peel glaze, slim white cement grout and wear",
+        sub: ASSET_SUBS["shaders/materials/tile/glazed_wall_tile.wgsl"],
         cat: "tile",
         img: "images/glazed_wall_tile.webp",
         src: "shaders/materials/tile/glazed_wall_tile.wgsl"
@@ -358,7 +381,7 @@
       {
         id: 4,
         title: "Matte Speckled Strip Tile",
-        sub: "1:4 unglazed gray body, iron specks and recessed cement joints",
+        sub: ASSET_SUBS["shaders/materials/tile/matte_speckled_strip_tile.wgsl"],
         cat: "tile",
         img: "images/matte_speckled_strip_tile.webp",
         src: "shaders/materials/tile/matte_speckled_strip_tile.wgsl"
@@ -366,7 +389,7 @@
       {
         id: 5,
         title: "Jersey Cloth",
-        sub: "Continuous weft-knit loop field, multi-filament twist and dust",
+        sub: ASSET_SUBS["shaders/materials/fabric/jersey_cloth.wgsl"],
         cat: "fabric",
         img: "images/jersey_cloth.webp",
         src: "shaders/materials/fabric/jersey_cloth.wgsl"
@@ -374,13 +397,24 @@
       {
         id: 6,
         title: "Lacquered Red Handrail",
-        sub: "Thick red alkyd lacquer over solid wood grain with hairline checks",
+        sub: ASSET_SUBS["shaders/materials/wood/lacquered_red_handrail.wgsl"],
         cat: "wood",
         img: "images/lacquered_red_handrail.webp",
         src: "shaders/materials/wood/lacquered_red_handrail.wgsl"
+      },
+      {
+        id: 7,
+        title: "Hammered Black Paint",
+        sub: ASSET_SUBS["shaders/materials/metal/hammered_black_paint.wgsl"],
+        cat: "metal",
+        img: "images/hammered_black_paint.webp",
+        src: "shaders/materials/metal/hammered_black_paint.wgsl"
       }
     ];
+    let ASSETS = FALLBACK_ASSETS;
+    let activeFilter = "all";
 
+    const filterNav = document.getElementById("filter-nav");
     const grid = document.getElementById("gallery-grid");
     const modal = document.getElementById("preview-modal");
     const stageName = document.getElementById("stage-name");
@@ -391,12 +425,65 @@
     const fallbackImg = document.getElementById("fallback-img");
     const canvas = document.getElementById("viewer-canvas");
 
+    function categoryRank(cat) {
+      const idx = CATEGORY_ORDER.indexOf(cat);
+      return idx === -1 ? CATEGORY_ORDER.length : idx;
+    }
+
+    function formatCategory(cat) {
+      return cat ? cat.charAt(0).toUpperCase() + cat.slice(1) : "Other";
+    }
+
+    function normalizeAssets(list) {
+      return list
+        .map((item, idx) => ({
+          id: idx,
+          title: item.title || "Procedural Material",
+          sub: item.sub || ASSET_SUBS[item.src] || "Procedural WebGPU WGSL material",
+          cat: item.cat || "other",
+          img: item.img || "",
+          src: item.src || ""
+        }))
+        .sort((a, b) => {
+          const r = categoryRank(a.cat) - categoryRank(b.cat);
+          if (r !== 0) return r;
+          return a.title.localeCompare(b.title);
+        })
+        .map((item, idx) => ({ ...item, id: idx }));
+    }
+
+    function renderFilters() {
+      const counts = new Map();
+      for (const a of ASSETS) {
+        counts.set(a.cat, (counts.get(a.cat) || 0) + 1);
+      }
+      const cats = Array.from(counts.keys()).sort((a, b) => {
+        const r = categoryRank(a) - categoryRank(b);
+        return r !== 0 ? r : a.localeCompare(b);
+      });
+      if (activeFilter !== "all" && !counts.has(activeFilter)) {
+        activeFilter = "all";
+      }
+      const buttons = [
+        `<button class="filter-btn${activeFilter === "all" ? " active" : ""}" data-filter="all">All (${ASSETS.length})</button>`,
+        ...cats.map(c => `<button class="filter-btn${activeFilter === c ? " active" : ""}" data-filter="${c}">${formatCategory(c)} (${counts.get(c)})</button>`)
+      ];
+      filterNav.innerHTML = buttons.join("");
+      filterNav.querySelectorAll(".filter-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeFilter = btn.dataset.filter;
+          renderFilters();
+          renderGrid(activeFilter);
+        });
+      });
+    }
+
     function renderGrid(filter) {
       const items = filter === "all" ? ASSETS : ASSETS.filter(a => a.cat === filter);
       grid.innerHTML = items.map(a => `
         <article class="card">
           <div class="thumb-wrap" data-mat="${a.id}">
-            <img src="${a.img}" alt="${a.title}" loading="lazy" />
+            ${a.img ? `<img src="${a.img}" alt="${a.title}" loading="lazy" />` : `<div class="thumb-placeholder">Interactive WebGPU Preview</div>`}
           </div>
           <div class="meta">
             <div>
@@ -417,14 +504,23 @@
       });
     }
 
-    document.querySelectorAll(".filter-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        renderGrid(btn.dataset.filter);
-      });
-    });
-    renderGrid("all");
+    renderFilters();
+    renderGrid(activeFilter);
+
+    async function loadAssetsManifest() {
+      try {
+        const res = await fetch("assets.json", { cache: "no-cache" });
+        if (!res.ok) return;
+        const manifest = await res.json();
+        if (!Array.isArray(manifest) || manifest.length === 0) return;
+        ASSETS = normalizeAssets(manifest);
+        renderFilters();
+        renderGrid(activeFilter);
+      } catch (err) {
+        console.warn("Using built-in asset list fallback:", err);
+      }
+    }
+    loadAssetsManifest();
 
     // =========================================================================
     // Native WebGPU Renderer (directly executes the repo's exact WGSL shaders)
@@ -485,7 +581,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     const BAKE_SIZE = 2048;
     const MIP_LEVELS = 12; // 2048 -> 1
     let gpu = null;
-    let currentAssetId = -1;
+    let currentAssetSrc = "";
     let loadSeq = 0;
 
     // Exact camera / quaternion state copied from src/main.rs
@@ -617,10 +713,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       const g = await ensureGpu();
       if (seq !== loadSeq) return;
       if (!g) {
-        modalStatus.style.display = "none";
-        fallbackImg.src = asset.img;
-        fallbackImg.alt = asset.title;
-        modalFallback.style.display = "flex";
+        if (asset.img) {
+          modalStatus.style.display = "none";
+          fallbackImg.src = asset.img;
+          fallbackImg.alt = asset.title;
+          modalFallback.style.display = "flex";
+        } else {
+          modalStatus.textContent = "WebGPU preview unavailable.";
+          modalStatus.style.display = "flex";
+        }
         return;
       }
 
@@ -695,16 +796,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
           entries
         });
 
-        currentAssetId = asset.id;
+        currentAssetSrc = asset.src;
         modalStatus.style.display = "none";
         requestRender();
       } catch (err) {
         console.error(err);
         if (seq !== loadSeq) return;
         modalStatus.style.display = "none";
-        fallbackImg.src = asset.img;
-        fallbackImg.alt = asset.title;
-        modalFallback.style.display = "flex";
+        if (asset.img) {
+          fallbackImg.src = asset.img;
+          fallbackImg.alt = asset.title;
+          modalFallback.style.display = "flex";
+        } else {
+          modalStatus.textContent = "WebGPU preview unavailable.";
+          modalStatus.style.display = "flex";
+        }
       }
     }
 
@@ -765,10 +871,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     function openPreview(id) {
       const asset = ASSETS.find(x => x.id === id);
+      if (!asset) return;
       stageName.textContent = asset.title;
       modalWgsl.href = REPO_BLOB + asset.src;
       modal.classList.add("open");
-      if (currentAssetId !== id) {
+      if (currentAssetSrc !== asset.src) {
         quat = [0, 0, 0, 1];
         zoom = 1.0;
         loadMaterialIntoGpu(asset);
