@@ -4,7 +4,7 @@
 
 ## 在线画廊
 
-**[浏览交互式材质画廊 → https://rycbartbad.github.io/Refabricate/](https://rycbartbad.github.io/Refabricate/)**
+**[浏览交互式材质画廊 → http://rycbartbad.top/Refabricate/](http://rycbartbad.top/Refabricate/)**
 
 > 预览图（WebP，共约 556 KB）独立托管在 `gh-pages` 分支，保证 `git clone` 仓库本身足够轻量。
 
