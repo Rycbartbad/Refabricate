@@ -513,7 +513,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       if (!adapter) return null;
       const device = await adapter.requestDevice();
       const context = canvas.getContext("webgpu");
-      const format = navigator.gpu.getPreferredCanvasFormat();
+      const baseFormat = navigator.gpu.getPreferredCanvasFormat();
+      const srgbFormat = baseFormat.endsWith("-srgb") ? baseFormat : baseFormat + "-srgb";
 
       const uniformBuffer = device.createBuffer({
         size: 64,
@@ -566,7 +567,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       });
 
       gpu = {
-        device, context, format, uniformBuffer,
+        device, context, format: baseFormat, srgbFormat, uniformBuffer,
         albedoTex, normalTex, anisoTex,
         blitPipeline, mipSampler, finalSampler,
         pipeline: null, bindGroup: null
@@ -662,7 +663,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         const pipeline = g.device.createRenderPipeline({
           layout: "auto",
           vertex: { module, entryPoint: "vs_main" },
-          fragment: { module, entryPoint: "fs_main", targets: [{ format: g.format }] },
+          fragment: { module, entryPoint: "fs_main", targets: [{ format: g.srgbFormat }] },
           primitive: { topology: "triangle-list" }
         });
 
@@ -707,7 +708,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        gpu.context.configure({ device: gpu.device, format: gpu.format, alphaMode: "opaque" });
+        gpu.context.configure({
+          device: gpu.device,
+          format: gpu.format,
+          viewFormats: gpu.format === gpu.srgbFormat ? [] : [gpu.srgbFormat],
+          alphaMode: "opaque"
+        });
       }
 
       // Exact 64-byte Uniforms layout matching src/renderer.rs
@@ -728,7 +734,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       const enc = gpu.device.createCommandEncoder();
       const pass = enc.beginRenderPass({
         colorAttachments: [{
-          view: gpu.context.getCurrentTexture().createView(),
+          view: gpu.context.getCurrentTexture().createView({ format: gpu.srgbFormat }),
           clearValue: { r: 0.14, g: 0.14, b: 0.15, a: 1 },
           loadOp: "clear",
           storeOp: "store"
