@@ -8,41 +8,48 @@
   },
   {
     "id": 1,
+    "title": "Metal Hammered Black Paint",
+    "cat": "metal",
+    "img": "",
+    "src": "shaders/materials/metal/hammered_black_paint.wgsl"
+  },
+  {
+    "id": 2,
     "title": "Terrazzo Gray White",
     "cat": "terrazzo",
     "img": "images/terrazzo_gray_white.webp",
     "src": "shaders/materials/terrazzo/gray_white.wgsl"
   },
   {
-    "id": 2,
+    "id": 3,
     "title": "Terrazzo White Black",
     "cat": "terrazzo",
     "img": "images/terrazzo_white_black.webp",
     "src": "shaders/materials/terrazzo/white_black.wgsl"
   },
   {
-    "id": 3,
+    "id": 4,
     "title": "Terrazzo White Color",
     "cat": "terrazzo",
     "img": "images/terrazzo_white_color.webp",
     "src": "shaders/materials/terrazzo/white_color.wgsl"
   },
   {
-    "id": 4,
+    "id": 5,
     "title": "Glazed Wall Tile",
     "cat": "tile",
     "img": "images/glazed_wall_tile.webp",
     "src": "shaders/materials/tile/glazed_wall_tile.wgsl"
   },
   {
-    "id": 5,
+    "id": 6,
     "title": "Matte Speckled Strip Tile",
     "cat": "tile",
     "img": "images/matte_speckled_strip_tile.webp",
     "src": "shaders/materials/tile/matte_speckled_strip_tile.wgsl"
   },
   {
-    "id": 6,
+    "id": 7,
     "title": "Lacquered Red Handrail",
     "cat": "wood",
     "img": "images/lacquered_red_handrail.webp",
