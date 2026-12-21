@@ -62,7 +62,8 @@ shaders/
 │   ├── terrazzo/                 # Terrazzo stone & cement aggregates
 │   ├── tile/                     # Ceramic & unglazed tiles
 │   ├── fabric/                   # Knit & woven textiles
-│   └── wood/                     # Lacquered & finished wood
+│   ├── wood/                     # Lacquered & finished wood
+│   └── metal/                    # Painted & coated metals
 ├── geometry/                     # Procedural geometry scenes
 ├── scenes/                       # Unified preview scenes
 └── main.wgsl                     # Default entry shader

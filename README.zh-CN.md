@@ -62,7 +62,8 @@ shaders/
 │   ├── terrazzo/                 # 水磨石与石子水泥骨料
 │   ├── tile/                     # 釉面与哑光瓷砖
 │   ├── fabric/                   # 针织与织物面料
-│   └── wood/                     # 漆面与实木材质
+│   ├── wood/                     # 漆面与实木材质
+│   └── metal/                    # 漆面与涂装金属
 ├── geometry/                     # 程序化几何与建筑构件场景
 ├── scenes/                       # 统一预览场景
 └── main.wgsl                     # 默认入口
