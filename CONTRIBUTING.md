@@ -32,5 +32,4 @@ Thanks for contributing to Refabricate.
 - [ ] Normals, lighting, and shadows rotate consistently under quaternion orbit.
 - [ ] No obvious seams, quantization banding, or grazing-angle moire.
 - [ ] Includes **one real reference photo + one rendered preview image** in the PR.
-- [ ] Updated `README.md` and `README.zh-CN.md` if adding a new asset.
 - [ ] Conventional commit prefix (`feat(tile): ...`, `fix: ...`, `docs: ...`).

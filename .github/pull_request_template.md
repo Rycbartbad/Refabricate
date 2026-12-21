@@ -16,4 +16,3 @@
 - [ ] No obvious seams, banding, or grazing-angle moire
 - [ ] Includes **1 real reference photo + 1 rendered preview image** above
 - [ ] No files added under `preview/` on `main`
-- [ ] Updated `README.md` and `README.zh-CN.md` if adding a new asset

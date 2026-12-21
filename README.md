@@ -6,43 +6,65 @@ Procedural asset library built with `wgpu` and `WGSL`.
 
 ## Gallery
 
-**[Live Interactive Gallery](https://rycbartbad.top/Refabricate/)**
+**[Browse all assets in the Live Interactive Gallery →](https://rycbartbad.top/Refabricate/)**
 
-| Terrazzo Gray White | Terrazzo White Color | Terrazzo White Black |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_gray_white.webp" width="240" alt="Terrazzo Gray White" />](shaders/materials/terrazzo/gray_white.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_color.webp" width="240" alt="Terrazzo White Color" />](shaders/materials/terrazzo/white_color.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_black.webp" width="240" alt="Terrazzo White Black" />](shaders/materials/terrazzo/white_black.wgsl) |
+Featured selection (full catalog & real-time WebGPU 3D preview available in the live gallery):
 
-| Glazed Wall Tile | Matte Speckled Strip Tile | Jersey Cloth |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="Glazed Wall Tile" />](shaders/materials/tile/glazed_wall_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="Matte Speckled Strip Tile" />](shaders/materials/tile/matte_speckled_strip_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="Jersey Cloth" />](shaders/materials/fabric/jersey_cloth.wgsl) |
-
-| Lacquered Red Handrail | | |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="Lacquered Red Handrail" />](shaders/materials/wood/lacquered_red_handrail.wgsl) | | |
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="shaders/materials/terrazzo/gray_white.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_gray_white.webp" width="240" alt="Terrazzo Gray White" />
+      </a><br />
+      <b>Terrazzo Gray White</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/terrazzo/white_color.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_color.webp" width="240" alt="Terrazzo White Color" />
+      </a><br />
+      <b>Terrazzo White Color</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/tile/glazed_wall_tile.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="Glazed Wall Tile" />
+      </a><br />
+      <b>Glazed Wall Tile</b>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <a href="shaders/materials/tile/matte_speckled_strip_tile.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="Matte Speckled Strip Tile" />
+      </a><br />
+      <b>Matte Speckled Strip Tile</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/fabric/jersey_cloth.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="Jersey Cloth" />
+      </a><br />
+      <b>Jersey Cloth</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/wood/lacquered_red_handrail.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="Lacquered Red Handrail" />
+      </a><br />
+      <b>Lacquered Red Handrail</b>
+    </td>
+  </tr>
+</table>
 
 ## Structure
 
 ```text
 shaders/
-├── core/                         # Shared WGSL core library
-│   ├── noise.wgsl                # 2D/3D hashes, continuous & tileable noise, FBM
-│   └── pbr.wgsl                  # Anisotropic GGX, studio env, ACES, quaternions
-├── materials/                    # Procedural materials
-│   ├── terrazzo/
-│   │   ├── gray_white.wgsl       # Gray base with white aggregate
-│   │   ├── white_color.wgsl      # White base with colored aggregate
-│   │   └── white_black.wgsl      # White base with black aggregate
-│   ├── fabric/
-│   │   └── jersey_cloth.wgsl     # Weft-knit jersey cloth
-│   ├── tile/
-│   │   ├── glazed_wall_tile.wgsl           # Glazed ceramic wall tile
-│   │   └── matte_speckled_strip_tile.wgsl  # 1:4 unglazed speckled strip tile
-│   └── wood/
-│       └── lacquered_red_handrail.wgsl     # Red alkyd-lacquered wood handrail
-├── geometry/                     # Procedural geometry
-│   └── terrazzo_floor.wgsl       # Terrazzo floor bays with brass strips
-├── scenes/                       # Preview scenes
-│   └── preview_scene.wgsl        # Unified single-sphere MRT preview
+├── core/                         # Shared WGSL core library (noise.wgsl, pbr.wgsl)
+├── materials/                    # Procedural materials by category
+│   ├── terrazzo/                 # Terrazzo stone & cement aggregates
+│   ├── tile/                     # Ceramic & unglazed tiles
+│   ├── fabric/                   # Knit & woven textiles
+│   └── wood/                     # Lacquered & finished wood
+├── geometry/                     # Procedural geometry scenes
+├── scenes/                       # Unified preview scenes
 └── main.wgsl                     # Default entry shader
 ```
 

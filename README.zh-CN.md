@@ -6,43 +6,65 @@
 
 ## 在线画廊
 
-**[浏览交互式材质画廊](https://rycbartbad.top/Refabricate/)**
+**[前往交互式画廊浏览全部资产 →](https://rycbartbad.top/Refabricate/)**
 
-| 水磨石 灰底白石 | 水磨石 白底彩石 | 水磨石 白底黑石 |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_gray_white.webp" width="240" alt="水磨石 灰底白石" />](shaders/materials/terrazzo/gray_white.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_color.webp" width="240" alt="水磨石 白底彩石" />](shaders/materials/terrazzo/white_color.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_black.webp" width="240" alt="水磨石 白底黑石" />](shaders/materials/terrazzo/white_black.wgsl) |
+以下为 6 个精选代表材质（完整资产目录与 WebGPU 实时 3D 交互预览请见在线画廊）：
 
-| 纯色釉面墙砖 | 哑光灰麻点条形砖 | 佳积布 |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="纯色釉面墙砖" />](shaders/materials/tile/glazed_wall_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="哑光灰麻点条形砖" />](shaders/materials/tile/matte_speckled_strip_tile.wgsl) | [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="佳积布" />](shaders/materials/fabric/jersey_cloth.wgsl) |
-
-| 红漆实木扶手 | | |
-| :---: | :---: | :---: |
-| [<img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="红漆实木扶手" />](shaders/materials/wood/lacquered_red_handrail.wgsl) | | |
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="shaders/materials/terrazzo/gray_white.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_gray_white.webp" width="240" alt="水磨石 灰底白石" />
+      </a><br />
+      <b>水磨石 灰底白石</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/terrazzo/white_color.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/terrazzo_white_color.webp" width="240" alt="水磨石 白底彩石" />
+      </a><br />
+      <b>水磨石 白底彩石</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/tile/glazed_wall_tile.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/glazed_wall_tile.webp" width="240" alt="纯色釉面墙砖" />
+      </a><br />
+      <b>纯色釉面墙砖</b>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <a href="shaders/materials/tile/matte_speckled_strip_tile.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/matte_speckled_strip_tile.webp" width="240" alt="哑光灰麻点条形砖" />
+      </a><br />
+      <b>哑光灰麻点条形砖</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/fabric/jersey_cloth.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/jersey_cloth.webp" width="240" alt="佳积布" />
+      </a><br />
+      <b>佳积布</b>
+    </td>
+    <td align="center" width="33%">
+      <a href="shaders/materials/wood/lacquered_red_handrail.wgsl">
+        <img src="https://raw.githubusercontent.com/Rycbartbad/Refabricate/gh-pages/images/lacquered_red_handrail.webp" width="240" alt="红漆实木扶手" />
+      </a><br />
+      <b>红漆实木扶手</b>
+    </td>
+  </tr>
+</table>
 
 ## 目录结构
 
 ```text
 shaders/
-├── core/                         # 公共 WGSL 核心库
-│   ├── noise.wgsl                # 2D/3D 哈希、连续与周期无缝噪声、FBM
-│   └── pbr.wgsl                  # 各向异性 GGX、影棚环境、ACES、四元数旋转
-├── materials/                    # 程序化材质库
-│   ├── terrazzo/
-│   │   ├── gray_white.wgsl       # 灰底白石水磨石
-│   │   ├── white_color.wgsl      # 白底彩石水磨石
-│   │   └── white_black.wgsl      # 白底黑石水磨石
-│   ├── fabric/
-│   │   └── jersey_cloth.wgsl     # 佳积布（连续纬编线圈场、微尘与磨损）
-│   ├── tile/
-│   │   ├── glazed_wall_tile.wgsl           # 纯色釉面墙砖
-│   │   └── matte_speckled_strip_tile.wgsl  # 哑光灰麻点条形砖（1:4）
-│   └── wood/
-│       └── lacquered_red_handrail.wgsl     # 深枣红厚涂木器漆实木扶手
-├── geometry/                     # 程序化几何与建筑构件
-│   └── terrazzo_floor.wgsl       # 水磨石分格地面与黄铜分隔条
-├── scenes/                       # 通用预览场景
-│   └── preview_scene.wgsl        # 统一单材质球 MRT 预览场景
+├── core/                         # 公共 WGSL 核心库（noise.wgsl、pbr.wgsl）
+├── materials/                    # 按品类组织的程序化材质库
+│   ├── terrazzo/                 # 水磨石与石子水泥骨料
+│   ├── tile/                     # 釉面与哑光瓷砖
+│   ├── fabric/                   # 针织与织物面料
+│   └── wood/                     # 漆面与实木材质
+├── geometry/                     # 程序化几何与建筑构件场景
+├── scenes/                       # 统一预览场景
 └── main.wgsl                     # 默认入口
 ```
 
