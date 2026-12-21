@@ -86,4 +86,4 @@ struct Uniforms {
 
 ## 开源协议
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)

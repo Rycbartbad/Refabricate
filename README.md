@@ -86,4 +86,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
