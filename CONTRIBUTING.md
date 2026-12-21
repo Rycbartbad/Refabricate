@@ -21,7 +21,7 @@ Thanks for contributing to Refabricate.
 ## Preview and Comparison
 
 - Do not commit large images under `preview/` to `main` (ignored by `.gitignore`).
-- For every new or visually updated material, render a unified single-sphere `2048x2048` preview with `export_8k`.
+- For every new or visually updated material, render a unified single-sphere `2048x2048` preview using the GPU exporter (`cargo run --bin export_8k -- <shader_path> <output.ppm> 2048 0.0`).
 - In your Pull Request description, provide **one real-world reference photo and one rendered preview image** side by side for visual review.
 
 ## Pull Request Checklist
