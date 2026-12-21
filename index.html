@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Refabricate — Procedural Asset Gallery</title>
+  <style>
+    :root {
+      --bg: #111214;
+      --surface: #181a1e;
+      --border: #262930;
+      --text: #eceef2;
+      --muted: #8b909a;
+      --accent: #d4a373;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at 50% 0%, #1c1f25 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    header {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 56px 24px 28px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .brand h1 {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+    .brand p {
+      color: var(--muted);
+      margin-top: 6px;
+      max-width: 560px;
+      font-size: 0.98rem;
+    }
+    .header-links {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 0.9rem;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .btn:hover { border-color: #464b57; background: #202329; }
+    .filters {
+      max-width: 1180px;
+      margin: 0 auto 28px;
+      padding: 0 24px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .filter-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 7px 15px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 0.86rem;
+      transition: all 0.2s;
+    }
+    .filter-btn:hover { color: var(--text); border-color: #464b57; }
+    .filter-btn.active {
+      background: var(--text);
+      color: #111214;
+      border-color: var(--text);
+      font-weight: 600;
+    }
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px 72px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 22px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      transition: transform 0.25s ease, border-color 0.25s ease;
+    }
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: #3d424d;
+    }
+    .thumb-wrap {
+      aspect-ratio: 1 / 1;
+      overflow: hidden;
+      background: #23252a;
+      cursor: zoom-in;
+    }
+    .thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.45s ease;
+    }
+    .card:hover .thumb-wrap img { transform: scale(1.03); }
+    .meta {
+      padding: 16px 18px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .meta h2 { font-size: 1.02rem; font-weight: 600; }
+    .meta .sub { color: var(--muted); font-size: 0.84rem; margin-top: 3px; }
+    .tag {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      background: rgba(212, 163, 115, 0.12);
+      border: 1px solid rgba(212, 163, 115, 0.25);
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .card-footer {
+      padding: 0 18px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .card-footer a {
+      color: var(--text);
+      text-decoration: none;
+      border-bottom: 1px solid transparent;
+      transition: border-color 0.2s;
+    }
+    .card-footer a:hover { border-color: var(--text); }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 9, 11, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      z-index: 100;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: min(92vw, 960px);
+      max-height: 88vh;
+      border-radius: 14px;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+    }
+    .lightbox-cap {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: var(--text);
+      font-size: 0.92rem;
+      background: rgba(24, 26, 30, 0.85);
+      border: 1px solid var(--border);
+      padding: 8px 16px;
+      border-radius: 999px;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.84rem;
+      padding: 0 24px 40px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Refabricate</h1>
+      <p>Manufacturing-process-driven procedural materials built with Rust, wgpu, and WGSL. Every sphere is rendered from live MRT 2K baking with mipmaps and 16× anisotropic filtering.</p>
+    </div>
+    <div class="header-links">
+      <a class="btn" href="https://github.com/Rycbartbad/Refabricate" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    </div>
+  </header>
+
+  <nav class="filters" aria-label="Material categories">
+    <button class="filter-btn active" data-filter="all">All (6)</button>
+    <button class="filter-btn" data-filter="terrazzo">Terrazzo (3)</button>
+    <button class="filter-btn" data-filter="tile">Tile (2)</button>
+    <button class="filter-btn" data-filter="fabric">Fabric (1)</button>
+  </nav>
+
+  <main>
+    <section class="grid" id="gallery-grid"></section>
+  </main>
+
+  <div class="lightbox" id="lightbox">
+    <img id="lb-img" src="" alt="" />
+    <div class="lightbox-cap" id="lb-cap"></div>
+  </div>
+
+  <footer>Refabricate · Rust + wgpu + WGSL · Preview images hosted separately on <code>gh-pages</code> to keep clones fast.</footer>
+
+  <script>
+    const REPO = "https://github.com/Rycbartbad/Refabricate/blob/main/";
+    const ASSETS = [
+      {
+        title: "Terrazzo · Gray / White",
+        sub: "3D volumetric Voronoi chips, brass-ready cement base, grinding scratches",
+        cat: "terrazzo",
+        img: "images/terrazzo_gray_white.webp",
+        src: "shaders/materials/terrazzo/gray_white.wgsl"
+      },
+      {
+        title: "Terrazzo · White / Color",
+        sub: "Warm ivory matrix with multi-hue marble & quartz aggregate",
+        cat: "terrazzo",
+        img: "images/terrazzo_white_color.webp",
+        src: "shaders/materials/terrazzo/white_color.wgsl"
+      },
+      {
+        title: "Terrazzo · White / Black",
+        sub: "High-contrast ivory cement with dark basalt aggregate",
+        cat: "terrazzo",
+        img: "images/terrazzo_white_black.webp",
+        src: "shaders/materials/terrazzo/white_black.wgsl"
+      },
+      {
+        title: "Glazed Wall Tile",
+        sub: "Kiln warp, orange-peel glaze, slim white cement grout & subtle wear",
+        cat: "tile",
+        img: "images/glazed_wall_tile.webp",
+        src: "shaders/materials/tile/glazed_wall_tile.wgsl"
+      },
+      {
+        title: "Matte Speckled Strip Tile",
+        sub: "1:4 unglazed gray body, iron specks & recessed sand-cement joints",
+        cat: "tile",
+        img: "images/matte_speckled_strip_tile.webp",
+        src: "shaders/materials/tile/matte_speckled_strip_tile.wgsl"
+      },
+      {
+        title: "Jersey Cloth",
+        sub: "Continuous weft-knit loop field, multi-filament twist & micro-dust",
+        cat: "fabric",
+        img: "images/jersey_cloth.webp",
+        src: "shaders/materials/fabric/jersey_cloth.wgsl"
+      }
+    ];
+
+    const grid = document.getElementById("gallery-grid");
+    const lightbox = document.getElementById("lightbox");
+    const lbImg = document.getElementById("lb-img");
+    const lbCap = document.getElementById("lb-cap");
+
+    function render(filter) {
+      const items = filter === "all" ? ASSETS : ASSETS.filter(a => a.cat === filter);
+      grid.innerHTML = items.map(a => `
+        <article class="card">
+          <div class="thumb-wrap" data-img="${a.img}" data-title="${a.title}">
+            <img src="${a.img}" alt="${a.title}" loading="lazy" />
+          </div>
+          <div class="meta">
+            <div>
+              <h2>${a.title}</h2>
+              <p class="sub">${a.sub}</p>
+            </div>
+            <span class="tag">${a.cat}</span>
+          </div>
+          <div class="card-footer">
+            <span>2048×2048 MRT</span>
+            <a href="${REPO}${a.src}" target="_blank" rel="noopener">View WGSL ↗</a>
+          </div>
+        </article>
+      `).join("");
+
+      grid.querySelectorAll(".thumb-wrap").forEach(el => {
+        el.addEventListener("click", () => {
+          lbImg.src = el.dataset.img;
+          lbCap.textContent = el.dataset.title;
+          lightbox.classList.add("open");
+        });
+      });
+    }
+
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        render(btn.dataset.filter);
+      });
+    });
+
+    lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
+    document.addEventListener("keydown", e => { if (e.key === "Escape") lightbox.classList.remove("open"); });
+    render("all");
+  </script>
+</body>
+</html>
