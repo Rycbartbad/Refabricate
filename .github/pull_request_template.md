@@ -11,6 +11,7 @@
 ## Checklist / 检查清单
 
 - [ ] Renders cleanly with `cargo run -- <shader_path>` and zero WGSL errors
+- [ ] Passes strict Chromium WebGPU (Tint) validation (`python scripts/validate_webgpu.py`)
 - [ ] Normals, highlights, and shadows stay aligned under quaternion rotation
 - [ ] No obvious seams, banding, or grazing-angle moire
 - [ ] Includes **1 real reference photo + 1 rendered preview image** above
