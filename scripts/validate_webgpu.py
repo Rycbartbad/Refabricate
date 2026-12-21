@@ -230,13 +230,13 @@ async function sendReport(obj) {{
 """
 
 
-def run_browser_validation(
+def _run_browser_once(
     browser: str,
-    payload: list[dict],
-    use_swiftshader: bool,
+    html_bytes: bytes,
+    extra_flags: list[str],
+    extra_env: dict[str, str] | None,
     timeout_sec: int,
-) -> dict:
-    html_bytes = build_harness_html(payload).encode("utf-8")
+) -> tuple[dict, str]:
     done = threading.Event()
     holder: dict[str, dict] = {}
 
@@ -276,24 +276,19 @@ def run_browser_validation(
                 "--disable-gpu-sandbox",
                 "--enable-unsafe-webgpu",
                 "--ignore-gpu-blocklist",
+                *extra_flags,
+                f"http://127.0.0.1:{port}/",
             ]
-            if sys.platform.startswith("linux") or use_swiftshader:
-                cmd.extend([
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--enable-features=Vulkan",
-                    "--use-angle=vulkan",
-                    "--use-vulkan=swiftshader",
-                    "--use-webgpu-adapter=swiftshader",
-                    "--disable-vulkan-surface",
-                ])
-            cmd.append(f"http://127.0.0.1:{port}/")
+
+            env = os.environ.copy()
+            if extra_env:
+                env.update(extra_env)
 
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=env,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -313,7 +308,55 @@ def run_browser_validation(
                     f"Timed out after {timeout_sec}s waiting for Chromium WebGPU report.\n"
                     f"Browser stderr tail:\n{tail}"
                 )
-            return holder["report"]
+            return holder["report"], (stderr or "")
+
+
+def run_browser_validation(
+    browser: str,
+    payload: list[dict],
+    use_swiftshader: bool,
+    timeout_sec: int,
+) -> dict:
+    html_bytes = build_harness_html(payload).encode("utf-8")
+    linux_base = [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--enable-features=Vulkan",
+        "--use-angle=vulkan",
+        "--disable-vulkan-surface",
+    ]
+
+    attempts: list[tuple[str, list[str], dict[str, str] | None]] = []
+    if sys.platform.startswith("linux") or use_swiftshader:
+        swiftshader_flags = [
+            *linux_base,
+            "--enable-unsafe-swiftshader",
+            "--use-vulkan=swiftshader",
+            "--use-webgpu-adapter=swiftshader",
+        ]
+        attempts.append(("swiftshader", swiftshader_flags, None))
+        if sys.platform.startswith("linux"):
+            lvp_icd = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+            lvp_env = {"VK_ICD_FILENAMES": lvp_icd} if pathlib.Path(lvp_icd).is_file() else None
+            attempts.append(("vulkan-lavapipe", linux_base, lvp_env))
+    else:
+        attempts.append(("default", [], None))
+
+    last_report: dict = {}
+    last_stderr = ""
+    for mode, flags, env in attempts:
+        report, stderr = _run_browser_once(browser, html_bytes, flags, env, timeout_sec)
+        if "fatal" not in report:
+            return report
+        last_report = report
+        last_stderr = stderr
+        if len(attempts) > 1:
+            print(f"  [retry] WebGPU backend '{mode}' unavailable ({report['fatal']}), trying next...")
+
+    if last_stderr:
+        last_report["stderr_tail"] = last_stderr[-1200:]
+    return last_report
 
 
 def collect_shaders(args_paths: list[str]) -> list[pathlib.Path]:
@@ -371,6 +414,8 @@ def main() -> int:
 
     if "fatal" in report:
         print(f"FATAL: {report['fatal']}", file=sys.stderr)
+        if report.get("stderr_tail"):
+            print(f"Browser stderr tail:\n{report['stderr_tail']}", file=sys.stderr)
         return 1
 
     print(f"WebGPU adapter: {report.get('adapter', 'unknown')}")
