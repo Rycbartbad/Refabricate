@@ -423,19 +423,61 @@ fn eval_wood_dents_3d(nrot: vec3<f32>, scale: f32, prob: f32, seed: vec3<f32>) -
     return DentResult(tangent_grad, clamp(acc_depth, 0.0, 1.0));
 }
 
-// 4b) 手工木坯打磨与厚漆涂装宏观/中观不平度高度场（3D 非周期，自然打弯高光）
+// 4b) 整数位混合 3D 晶格哈希与 C2 五次平滑值噪声（彻底避免浮点 FMA 收缩引发 fract 跳变，专供有限差分法线求导）
+fn hash31_int(ip: vec3<i32>) -> f32 {
+    var h = bitcast<u32>(ip.x) * 374761393u
+          ^ bitcast<u32>(ip.y) * 668265263u
+          ^ bitcast<u32>(ip.z) * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn smooth_noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let ii = vec3<i32>(i);
+    let n000 = hash31_int(ii + vec3<i32>(0, 0, 0));
+    let n100 = hash31_int(ii + vec3<i32>(1, 0, 0));
+    let n010 = hash31_int(ii + vec3<i32>(0, 1, 0));
+    let n110 = hash31_int(ii + vec3<i32>(1, 1, 0));
+    let n001 = hash31_int(ii + vec3<i32>(0, 0, 1));
+    let n101 = hash31_int(ii + vec3<i32>(1, 0, 1));
+    let n011 = hash31_int(ii + vec3<i32>(0, 1, 1));
+    let n111 = hash31_int(ii + vec3<i32>(1, 1, 1));
+    let nx00 = mix(n000, n100, w.x);
+    let nx10 = mix(n010, n110, w.x);
+    let nx01 = mix(n001, n101, w.x);
+    let nx11 = mix(n011, n111, w.x);
+    return mix(mix(nx00, nx10, w.y), mix(nx01, nx11, w.y), w.z);
+}
+
+fn smooth_fbm3(p: vec3<f32>) -> f32 {
+    var sum: f32 = 0.0;
+    var amp: f32 = 0.5;
+    var pos = p;
+    for (var i: i32 = 0; i < 4; i++) {
+        sum += amp * smooth_noise3(pos);
+        pos = pos * 2.03 + vec3<f32>(17.1, 31.7, 9.3);
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+// 手工木坯打磨与厚漆涂装宏观/中观不平度高度场（3D 非周期，自然打弯高光且零晶格跳变）
 fn eval_macro_uneven_height(nrot: vec3<f32>) -> f32 {
     let w = vec3<f32>(
-        noise3(nrot * 2.2 + vec3<f32>(1.7, 5.3, 9.1)) - 0.5,
-        noise3(nrot * 2.2 + vec3<f32>(8.4, 2.1, 4.6)) - 0.5,
-        noise3(nrot * 2.2 + vec3<f32>(3.9, 7.8, 1.3)) - 0.5,
+        smooth_noise3(nrot * 2.2 + vec3<f32>(1.7, 5.3, 9.1)) - 0.5,
+        smooth_noise3(nrot * 2.2 + vec3<f32>(8.4, 2.1, 4.6)) - 0.5,
+        smooth_noise3(nrot * 2.2 + vec3<f32>(3.9, 7.8, 1.3)) - 0.5,
     ) * 0.36;
-    let broad = fbm3(nrot * 2.5 + w + vec3<f32>(3.1, 8.7, 5.2)) - 0.47;
+    let broad = smooth_fbm3(nrot * 2.5 + w + vec3<f32>(3.1, 8.7, 5.2)) - 0.47;
     // 局部跨木纹/斜向手磨波纹（复刻实拍图左下与中左高光带里的手工作业微起伏）
-    let ripple_gate = smoothstep(0.30, 0.74, noise3(nrot * 2.2 + vec3<f32>(14.2, 6.7, 19.3)));
-    let ripple = (noise3(vec3<f32>(nrot.x * 8.2, nrot.y * 4.2, nrot.z * 4.2) + w * 1.8 + vec3<f32>(11.5, 2.9, 7.4)) - 0.5) * ripple_gate;
+    let ripple_gate = smoothstep(0.30, 0.74, smooth_noise3(nrot * 2.2 + vec3<f32>(14.2, 6.7, 19.3)));
+    let ripple = (smooth_noise3(vec3<f32>(nrot.x * 8.2, nrot.y * 4.2, nrot.z * 4.2) + w * 1.8 + vec3<f32>(11.5, 2.9, 7.4)) - 0.5) * ripple_gate;
     // 中高频局部漆膜流挂厚薄微起伏
-    let swell = (fbm3(nrot * 6.4 + w * 1.1 + vec3<f32>(21.3, 13.7, 4.9)) - 0.47) * 0.44;
+    let swell = (smooth_fbm3(nrot * 6.4 + w * 1.1 + vec3<f32>(21.3, 13.7, 4.9)) - 0.47) * 0.44;
     return broad * 0.62 + ripple * 0.44 + swell * 0.34;
 }
 
@@ -712,7 +754,7 @@ fn eval_paint_blotches_3d(nrot: vec3<f32>, px_size: f32) -> PaintBlotch {
     let coat_md = fbm3(q * 7.4 + w1 * 1.4 + vec3<f32>(27.9, 13.1, 6.4));
     let coat_field = coat_lo * 0.62 + coat_md * 0.38;
     let thin_coat = smoothstep(0.50, 0.76, coat_field);
-    let thick_pool = smoothstep(0.46, 0.24, coat_field);
+    let thick_pool = 1.0 - smoothstep(0.24, 0.46, coat_field);
 
     // 2. 被日常蹭磨/刮擦泛白的成片不规则擦斑（顺木纹丝理羽化过渡，复刻参考图右中暗坑上方的自然擦伤晕）
     let w_scuff_aa = 1.0 - smoothstep(0.20, 0.58, px_size * 42.0);
