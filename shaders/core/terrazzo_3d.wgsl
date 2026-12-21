@@ -142,7 +142,41 @@ fn query_voronoi_clearance_3d(
     return shrink - raw_edge; // < 0 表示在活跃石子内部
 }
 
-// 真 3D 体积 Voronoi 碎石层（3×3×3 共 27 邻域 + 逐颗随机收缩 + ridged 碎石断口 + 安全最小缝宽约束）
+// 带解析梯度的 3D Value Noise（复用同一批 8 顶点哈希，零额外哈希开销）
+fn noise3_grad(p: vec3<f32>) -> vec4<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let dw = 6.0 * f * (1.0 - f);
+
+    let n000 = dh_hash31(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = dh_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = dh_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = dh_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = dh_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = dh_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = dh_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = dh_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+
+    let k0 = n000;
+    let k1 = n100 - n000;
+    let k2 = n010 - n000;
+    let k3 = n001 - n000;
+    let k4 = n000 - n100 - n010 + n110;
+    let k5 = n000 - n010 - n001 + n011;
+    let k6 = n000 - n100 - n001 + n101;
+    let k7 = -n000 + n100 + n010 - n110 + n001 - n101 - n011 + n111;
+
+    let val = k0 + k1 * w.x + k2 * w.y + k3 * w.z
+            + k4 * w.x * w.y + k5 * w.y * w.z + k6 * w.z * w.x
+            + k7 * w.x * w.y * w.z;
+    let gx = dw.x * (k1 + k4 * w.y + k6 * w.z + k7 * w.y * w.z);
+    let gy = dw.y * (k2 + k5 * w.z + k4 * w.x + k7 * w.z * w.x);
+    let gz = dw.z * (k3 + k6 * w.x + k5 * w.y + k7 * w.x * w.y);
+    return vec4<f32>(val, gx, gy, gz);
+}
+
+// 真 3D 体积 Voronoi 碎石层（3×3×3 共 27 邻域 + 逐颗随机收缩 + ridged 碎石断口 + 精确解析表面梯度）
 fn voronoi_stone_layer_3d(
     p_layer: vec3<f32>,
     scale: f32,
@@ -185,26 +219,39 @@ fn voronoi_stone_layer_3d(
 
     let cell_rnd = dh_hash31(min_cell + seed);
     let center_layer = min_cell + dh_hash33(min_cell + seed);
-    let raw_edge_dist = sqrt(f2) - sqrt(f1);
-    let edge_grad = normalize(sec_diff - min_diff + vec3<f32>(0.0001, 0.0, 0.0));
+    let r1 = sqrt(max(f1, 1e-8));
+    let r2 = sqrt(max(f2, 1e-8));
+    let raw_edge_dist = r2 - r1;
+    // raw_edge_dist = |p - c2| - |p - c1| => ∇_p(-raw_edge_dist) = sec_diff/r2 - min_diff/r1
+    let grad_sd_raw = sec_diff / r2 - min_diff / r1;
 
     if (cell_rnd >= density) {
-        return ChipHit3D(4.0, edge_grad, 0.0, min_cell + seed, center_layer / scale, 0.35 / scale, -min_diff);
+        return ChipHit3D(4.0, grad_sd_raw, 0.0, min_cell + seed, center_layer / scale, 0.35 / scale, -min_diff);
     }
 
-    // 原版经典低频折线/棱角碎石断口扰动（3D ridged 噪声）+ 逐颗独立随机 shrink 消除均宽拼图缝
-    let n1 = abs(noise3(p_layer * 2.2 + vec3<f32>(4.2, 8.1, 13.7)) * 2.0 - 1.0) - 0.5;
-    let n2 = abs(noise3(p_layer * 5.0 + vec3<f32>(17.3, 5.9, 2.4)) * 2.0 - 1.0) - 0.5;
+    // 原版经典低频折线/棱角碎石断口扰动（带精确解析 3D 梯度，消除掠射切面与褶皱处虚影）
+    let n1g = noise3_grad(p_layer * 2.2 + vec3<f32>(4.2, 8.1, 13.7));
+    let n2g = noise3_grad(p_layer * 5.0 + vec3<f32>(17.3, 5.9, 2.4));
+    let n1 = abs(n1g.x * 2.0 - 1.0) - 0.5;
+    let n2 = abs(n2g.x * 2.0 - 1.0) - 0.5;
+    let grad_n1 = select(-2.0, 2.0, n1g.x >= 0.5) * 2.2 * n1g.yzw;
+    let grad_n2 = select(-2.0, 2.0, n2g.x >= 0.5) * 5.0 * n2g.yzw;
     let edge_noise = n1 * 0.095 + n2 * 0.035;
+    let grad_noise = grad_n1 * 0.095 + grad_n2 * 0.035;
+
     let edge_dist = raw_edge_dist + edge_noise;
     let shrink = clamp(shrink_base + (dh_hash31(min_cell + seed + vec3<f32>(23.1, 79.3, 41.7)) - 0.5) * shrink_var, min_guard + 0.04, 0.38);
 
     // 有符号距离（< 0 在石子内部），并用 min_guard 保证同层相邻石子间始终留足自然水泥缝宽
-    let sd_cell = max(shrink - edge_dist, min_guard - raw_edge_dist);
+    let sd_edge = shrink - edge_dist;
+    let sd_guard = min_guard - raw_edge_dist;
+    let use_guard = sd_guard > sd_edge;
+    let sd_cell = select(sd_edge, sd_guard, use_guard);
+    let sd_grad = select(grad_sd_raw - grad_noise, grad_sd_raw, use_guard);
     // 独立色彩哈希（与 density、shrink 完全解耦，保证色彩比例绝对精准无偏）
     let cid = dh_hash31(min_cell + seed + vec3<f32>(67.9, 13.7, 91.3));
     let approx_rad = clamp(0.46 - shrink * 0.65, 0.18, 0.42) / scale;
-    return ChipHit3D(sd_cell / scale, edge_grad, cid, min_cell + seed, center_layer / scale, approx_rad, -min_diff);
+    return ChipHit3D(sd_cell / scale, sd_grad, cid, min_cell + seed, center_layer / scale, approx_rad, -min_diff);
 }
 
 // 物理化微弱行星磨痕 + 极稀疏随机砂粒直划痕（无黑条纹压暗，仅在高光掠射时细腻可见）
@@ -556,17 +603,17 @@ fn stone_material_3d(
     return StoneMat3D(stone, clamp(rough, 0.18, 0.48));
 }
 
-// 把 3D 多面体有符号距离投影换算为沿球面的真实表面距离（消除掠射切面的模糊虚边！）
-fn surface_sd_3d(sd: f32, edge_grad: vec3<f32>, surf_n: vec3<f32>) -> f32 {
-    let g_tan = edge_grad - surf_n * dot(edge_grad, surf_n);
-    return sd / max(length(g_tan), 0.08);
+// 把 3D 精确有符号距离按球面切向真梯度换算为沿球面的真实表面距离（消除任何缩放/低分辨率下的掠射虚影）
+fn surface_sd_3d(sd: f32, sd_grad: vec3<f32>, surf_n: vec3<f32>) -> f32 {
+    let g_tan = sd_grad - surf_n * dot(sd_grad, surf_n);
+    return sd / max(length(g_tan), 0.008);
 }
 
-// 核心单次求值：三层级配凸石子 + 差异化磨耗微浮雕 + 棱角细砂 + 立体气孔 + 发丝裂纹 + 分层做旧 + 磨痕
-fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, res_y: f32) -> SurfaceSample3D {
-    let aa_world = 1.15 / max(res_y, 512.0);
+// 核心单次求值：三层级配碎石 + 差异化磨耗微浮雕 + 3 层棱角细砂 + 立体气孔 + 发丝裂纹 + 分层做旧 + 磨痕
+fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> SurfaceSample3D {
+    let aa_world = clamp(px_world * 0.65, 0.00004, 0.0045);
 
-    // 1. 水化水泥石基体（保留温和细腻的连续多频微矿砂底纹，再由后文 4 层离散实体细砂撑起清晰颗粒感）
+    // 1. 水化水泥石基体（保留温和细腻的连续多频微矿砂底纹，再由后文 3 层离散实体细砂撑起清晰颗粒感）
     var col = srgb_to_linear(cfg.binder_srgb);
     let mottle = fbm3(p3 * 2.6 + vec3<f32>(2.1, 7.3, 4.5));
     let mottle2 = fbm3(p3 * 6.8 + vec3<f32>(11.4, 3.8, 9.1));
@@ -691,7 +738,8 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, res_y: f32) -> Surface
         rough = mix(rough, sm1.roughness, m1);
         let bev = smoothstep(0.0010, 0.0, -sd1_surf) * m1;
         let facet_tilt = (dh_hash33(hit1.cell_id + vec3<f32>(61.7, 13.9, 89.3)) - 0.5) * 0.024;
-        normal_delta += (hit1.edge_grad * bev * 0.042 + facet_tilt * m1);
+        let g1_dir = normalize(hit1.edge_grad + vec3<f32>(0.0001, 0.0, 0.0));
+        normal_delta += (g1_dir * bev * 0.042 + facet_tilt * m1);
     }
     if (m2 > 0.001) {
         let ef2 = smoothstep(0.0, hit2.radius * 0.55, -sd2_surf);
@@ -700,7 +748,8 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, res_y: f32) -> Surface
         rough = mix(rough, sm2.roughness + 0.02, m2);
         let bev = smoothstep(0.0008, 0.0, -sd2_surf) * m2;
         let facet_tilt = (dh_hash33(hit2.cell_id + vec3<f32>(61.7, 13.9, 89.3)) - 0.5) * 0.024;
-        normal_delta += (hit2.edge_grad * bev * 0.036 + facet_tilt * m2);
+        let g2_dir = normalize(hit2.edge_grad + vec3<f32>(0.0001, 0.0, 0.0));
+        normal_delta += (g2_dir * bev * 0.036 + facet_tilt * m2);
     }
     if (m3 > 0.001) {
         let ef3 = smoothstep(0.0, hit3.radius * 0.55, -sd3_surf);
@@ -709,7 +758,8 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, res_y: f32) -> Surface
         rough = mix(rough, sm3.roughness + 0.04, m3);
         let bev = smoothstep(0.0006, 0.0, -sd3_surf) * m3;
         let facet_tilt = (dh_hash33(hit3.cell_id + vec3<f32>(61.7, 13.9, 89.3)) - 0.5) * 0.020;
-        normal_delta += (hit3.edge_grad * bev * 0.028 + facet_tilt * m3);
+        let g3_dir = normalize(hit3.edge_grad + vec3<f32>(0.0001, 0.0, 0.0));
+        normal_delta += (g3_dir * bev * 0.028 + facet_tilt * m3);
     }
 
     // 3. 界面过渡区（ITZ）：仅 1~2px 极窄毛细暗边（按表面真实距离计算，清晰克制）
@@ -935,7 +985,9 @@ fn render_terrazzo_sphere_3d(
             let V = -rd;
 
             let Nrot = normalize(quat_rotate(quat, Ng));
-            let s = eval_terrazzo_3d(Nrot, cfg, resolution.y);
+            // 按当前相机命中距离 t、画布高度与视角倾角实时计算球面 1 像素真实世界弧长（缩放/低分辨率下永不虚边）
+            let px_world = (2.0 / max(resolution.y, 1.0)) * (max(t, 0.12) / 2.1) / max(dot(Ng, V), 0.25);
+            let s = eval_terrazzo_3d(Nrot, cfg, px_world);
 
             // 把物体空间的微浮雕法线偏移与磨痕切线逆旋转回世界空间
             let q_inv = vec4<f32>(-quat.xyz, quat.w);
