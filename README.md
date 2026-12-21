@@ -1,8 +1,6 @@
 # Refabricate
 
-A lightweight procedural asset library built with `wgpu` and `WGSL`, crafted from real-world manufacturing processes and physics. Features `// #include` module reuse, multi-target PBR baking, live hot-reload, quaternion orbit controls (no gimbal lock), and 2K/8K GPU export.
-
-一个基于 `wgpu` 与 `WGSL` 的轻量级程序化资源库，从**真实物理与制造工艺**出发构筑材质、几何与场景，支持 `// #include` 模块复用、MRT 多通道 PBR 贴图烘焙、保存自动热重载、四元数无万向锁交互与 2K/8K GPU 导出。
+Procedural asset library built with `wgpu` and `WGSL`. / 基于 `wgpu` 与 `WGSL` 的程序化资源库。
 
 ## Gallery / 在线画廊
 
