@@ -9,7 +9,7 @@
 //   4. wood_dents   : 非周期 3D 实木浅磕碰凹坑（带微凸受压肩边）、漆面小凹凸与手工打磨宏观波浪不平度
 //   5. hand_wear    : 非周期 3D 长期手扶抛光包浆（低粗糙度亮区）与手汗/氧化泛雾（微哑区）
 //   6. wood_cracks  : 非周期 3D 顺木纹细微干裂/漆裂与局部老化微龟裂（暗色裂隙芯 + 漆膜卷边法线反光）
-//   7. micro_defects: 非周期 3D 日常微划痕、针眼漆坑、漆膜包裹微凸粒、零星浅色微斑与漆面细腻噪点
+//   7. paint_flaws  : 非周期 3D 涂刷厚薄不均异色斑驳、被蹭磨泛白擦斑、不规则掉漆露底小斑与带受压微晕小磕坑
 //
 // 宿主精度适配（零修改 src/renderer.rs）：
 //   - 法线采用 NORMAL_PACK_SCALE 放大打包进 Rgba8Unorm，兼顾清晰木纹导管斜率与无等高线色带精度
@@ -33,10 +33,10 @@ const BRUSH_SLOPE_AMP: f32 = 0.12;         // 纵向克制毛刷微槽强度
 const DENT_AMP: f32 = 0.44;                // 3D 实木浅磕碰凹坑与漆面小凹凸法线偏折强度
 const MACRO_WARP_AMP: f32 = 0.24;          // 手工打磨/木坯宏观缓起伏与跨纹微浪不平度
 const WEAR_AMOUNT: f32 = 0.84;             // 长期手扶抛光 vs 局部泛雾粗糙度对比
-const CRACK_AMOUNT: f32 = 0.92;            // 实木顺纹微裂痕与局部漆膜老化微裂纹强度
-const SCRATCH_AMOUNT: f32 = 0.42;          // 日常细微划痕强度
-const DEFECT_AMOUNT: f32 = 0.96;           // 漆面针眼凹坑、微凸粒、浅色斑点与浮尘强度
-const SURFACE_GRAIN_AMP: f32 = 0.92;       // 漆膜细腻表面微颗粒噪点与微橘皮粗糙噪点强度
+const CRACK_AMOUNT: f32 = 0.90;            // 实木顺纹微裂痕与局部漆膜老化微裂纹强度
+const SCRATCH_AMOUNT: f32 = 0.44;          // 日常细微划痕强度
+const DEFECT_AMOUNT: f32 = 0.95;           // 涂刷不均异色斑驳、蹭磨擦斑、不规则掉漆与小磕坑强度
+const SURFACE_GRAIN_AMP: f32 = 0.78;       // 漆膜微橘皮肌理与颜料细微色差强度
 
 struct Uniforms {
     resolution: vec2<f32>,
@@ -225,23 +225,27 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
     let nx = clamp(-hx / (2.0 * eps) * normal_scale, -0.45, 0.45);
     let ny = clamp(-hy / (2.0 * eps) * normal_scale, -0.45, 0.45);
 
-    // 厚涂深枣红/猪肝红调和漆色底 + 含蓄木纤维色阶与多频细腻表面噪点
+    // 厚涂深枣红/猪肝红调和漆色底 + 含蓄木纤维色阶与柔和漆膜厚薄斑驳（不做高频胡椒盐噪点）
     let coat_n = tile_fbm(uv + vec2<f32>(0.29, 0.61), 4.0) - 0.47;
+    let mottle_n = tile_fbm(uv + vec2<f32>(0.73, 0.19), 12.0) - 0.47;
     let streak_col_n = tile_noise_aniso(uv + vec2<f32>(0.43, 0.17), vec2<f32>(10.0, 148.0)) - 0.5;
-    let surf_grain1 = tile_noise(uv + vec2<f32>(0.17, 0.83), 140.0) - 0.5;
-    let surf_grain2 = tile_noise(uv + vec2<f32>(0.63, 0.27), 320.0) - 0.5;
-    let surf_grain3 = tile_noise(uv + vec2<f32>(0.39, 0.51), 580.0) - 0.5;
-    let surf_noise = surf_grain1 * 0.42 + surf_grain2 * 0.36 + surf_grain3 * 0.22;
+    let surf_grain1 = tile_noise(uv + vec2<f32>(0.17, 0.83), 48.0) - 0.5;
+    let surf_grain2 = tile_noise(uv + vec2<f32>(0.63, 0.27), 136.0) - 0.5;
+    let surf_noise = mottle_n * 0.52 + surf_grain1 * 0.30 + surf_grain2 * 0.18;
 
-    let warm_shift = vec3<f32>(1.0 + coat_n * 0.036, 1.0 - coat_n * 0.014, 1.0 - coat_n * 0.022);
+    let warm_shift = vec3<f32>(
+        1.0 + coat_n * 0.042 + mottle_n * 0.032,
+        1.0 - coat_n * 0.014 + mottle_n * 0.018,
+        1.0 - coat_n * 0.022 + mottle_n * 0.012
+    );
     let pore_ao = 1.0 - grain.y * 0.075;
 
     var col_lin = srgb_to_linear(BASE_PAINT_SRGB) * warm_shift;
-    col_lin *= (1.0 + coat_n * 0.058 + grain.z * 0.032 + streak_col_n * 0.018 + surf_noise * 0.078 * SURFACE_GRAIN_AMP) * pore_ao;
+    col_lin *= (1.0 + coat_n * 0.072 + grain.z * 0.032 + streak_col_n * 0.020 + surf_noise * 0.068 * SURFACE_GRAIN_AMP) * pore_ao;
 
-    // 基础漆膜粗糙度（导管沟底与微颗粒噪点略哑，厚涂自流平区域圆润光亮）
-    let micro_r = (surf_grain1 * 0.052 + surf_grain2 * 0.044 + surf_grain3 * 0.034) * SURFACE_GRAIN_AMP;
-    let rough = clamp(BASE_ROUGHNESS + grain.y * 0.105 + abs(grain.z) * 0.020 + brush.y * 0.016 + coat_n * 0.042 + micro_r, 0.11, 0.64);
+    // 基础漆膜粗糙度（导管沟底、薄涂斑驳处略哑，厚涂自流平区域圆润光亮）
+    let micro_r = (mottle_n * 0.052 + surf_grain1 * 0.034 + surf_grain2 * 0.024) * SURFACE_GRAIN_AMP;
+    let rough = clamp(BASE_ROUGHNESS + grain.y * 0.105 + abs(grain.z) * 0.020 + brush.y * 0.016 + coat_n * 0.046 + micro_r, 0.11, 0.64);
 
     // 关键精度保护：sRGB 编码存储暗枣红 Albedo，避免 Rgba8Unorm 线性量化色带
     let albedo_srgb_packed = linear_to_srgb(col_lin);
@@ -575,35 +579,159 @@ fn eval_scratches_face(uv: vec2<f32>, px_uv: f32) -> ScratchEval {
     return ScratchEval(m, clamp(g, vec2<f32>(-1.5), vec2<f32>(1.5)));
 }
 
-// 7) 稀疏针眼漆坑 / 漆泡微凸 / 浅色微尘漆点（带像素足迹能量守恒抗锯齿）
-struct MicroSpot {
-    mask: f32,
+// 7) 有机不规则掉漆小斑 / 蹭污异色斑 / 带微晕磕坑（非圆形、非均匀排布，带像素足迹 AA）
+struct OrganicFlaw {
+    core: f32,
+    halo: f32,
     grad_obj: vec3<f32>,
     rnd: f32,
+    kind: f32,
 };
 
-fn eval_sparse_spot_3d(nrot: vec3<f32>, scale: f32, prob: f32, r_min: f32, r_max: f32, seed: vec3<f32>, px_size: f32) -> MicroSpot {
-    let p = nrot * scale;
-    let i = floor(p);
-    let f = fract(p);
-    let rnd = dh_hash31(i + seed);
-    if (rnd > prob) { return MicroSpot(0.0, vec3<f32>(0.0), 0.0); }
-
-    let center = dh_hash33(i + seed + vec3<f32>(13.7, 29.1, 7.3)) * 0.54 + 0.23;
-    let rel = f - center;
-    let rad = mix(r_min, r_max, pow(fract(rnd * 73.1), 1.3));
+// 基于 2×2×2 邻域 + 域扭曲椭球 + 3D 轮廓毛刺 + 低频聚落门控，绝无网格裁切、规则圆形与均匀排列感
+fn eval_organic_flaw_3d(
+    nrot: vec3<f32>,
+    scale: f32,
+    prob: f32,
+    r_min: f32,
+    r_max: f32,
+    edge_soft: f32,
+    seed: vec3<f32>,
+    px_size: f32
+) -> OrganicFlaw {
     let px_cell = px_size * scale;
-    let rad_eff = max(rad, px_cell * 0.85);
-    let ratio = clamp(rad / rad_eff, 0.0, 1.0);
-    let aa_gain = ratio * ratio * (1.0 - smoothstep(0.16, 0.44, px_cell));
-    if (aa_gain < 0.004) { return MicroSpot(0.0, vec3<f32>(0.0), 0.0); }
+    let aa_dist = 1.0 - smoothstep(0.18, 0.46, px_cell);
+    if (aa_dist < 0.004) { return OrganicFlaw(0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0); }
 
-    let d = length(rel);
-    let mask = (1.0 - smoothstep(rad_eff * 0.30, rad_eff, d)) * aa_gain;
-    let dir = rel / max(d, 0.0001);
-    let rim_prof = (1.0 - smoothstep(0.0, rad_eff, d)) * smoothstep(0.0, rad_eff * 0.45, d);
-    let grad = (dir - nrot * dot(dir, nrot)) * rim_prof * aa_gain;
-    return MicroSpot(mask, grad, fract(rnd * 97.3));
+    // 轻微域扭曲查询坐标，彻底打散网格规则感
+    let warp_q = vec3<f32>(
+        noise3(nrot * (scale * 0.35) + seed + vec3<f32>(2.1, 7.3, 4.9)) - 0.5,
+        noise3(nrot * (scale * 0.35) + seed + vec3<f32>(9.4, 1.7, 6.2)) - 0.5,
+        noise3(nrot * (scale * 0.35) + seed + vec3<f32>(5.8, 8.2, 3.1)) - 0.5,
+    ) * 0.22;
+    let p = nrot * scale + warp_q;
+    let i0 = floor(p - 0.5);
+    let f0 = p - i0;
+
+    // 亚斑块级高频 3D 轮廓撕裂噪声（每个斑块直径内包含 2~4 个起伏，彻底消除圆点/椭圆感）
+    let jag_lo = (noise3(nrot * (scale * 13.0) + seed + vec3<f32>(17.2, 4.5, 29.8)) - 0.5) * 0.62;
+    let jag_hi = (noise3(nrot * (scale * 28.0) + seed + vec3<f32>(41.3, 19.1, 8.7)) - 0.5) * 0.36;
+    let jag = clamp(jag_lo + jag_hi, -0.46, 0.46);
+    // 斑块内部不均匀刮擦肌理（让掉漆/蹭污内部呈斑驳残漆感，而非平涂色块）
+    let inner_tex = smoothstep(0.18, 0.85, noise3(nrot * (scale * 22.0) + seed + vec3<f32>(7.9, 53.1, 14.6)));
+
+    var acc_core: f32 = 0.0;
+    var acc_halo: f32 = 0.0;
+    var acc_grad = vec3<f32>(0.0);
+    var dom_w: f32 = 0.0;
+    var dom_rnd: f32 = 0.0;
+    var dom_kind: f32 = 0.0;
+
+    // 2×2×2 邻域保证任何位于 cell ∈ [0.21, 0.79] 且最大延伸 < 0.66 的斑块永不触及邻域边界（零硬截断）
+    for (var oz: i32 = 0; oz <= 1; oz++) {
+        for (var oy: i32 = 0; oy <= 1; oy++) {
+            for (var ox: i32 = 0; ox <= 1; ox++) {
+                let off = vec3<f32>(f32(ox), f32(oy), f32(oz));
+                let cell = i0 + off;
+                let cluster = smoothstep(0.26, 0.80, noise3((cell + 0.5) / max(scale * 0.28, 1.0) + seed * 0.37));
+                let rnd = dh_hash31(cell + seed);
+                let eff_prob = prob * (0.24 + 1.40 * cluster);
+                if (rnd > eff_prob) { continue; }
+
+                let center = off + dh_hash33(cell + seed + vec3<f32>(13.7, 29.1, 7.3)) * 0.56 + 0.22;
+                let rel = f0 - center;
+                if (dot(rel, rel) >= 0.42) { continue; }
+
+                // 沿木纹或轻微斜向不规则拉伸（模拟刮擦/剥落的狭长残片，而非圆形小点）
+                let ang = (fract(rnd * 83.7) - 0.5) * 1.35;
+                let ca = cos(ang);
+                let sa = sin(ang);
+                let rx = rel.x * ca - rel.y * sa;
+                let ry = rel.x * sa + rel.y * ca;
+                let sx = mix(0.68, 1.02, fract(rnd * 31.3));
+                let sy = mix(1.15, 2.05, fract(rnd * 59.1));
+                let sz = mix(0.80, 1.22, fract(rnd * 19.7));
+                let rel_s = vec3<f32>(rx * sx, ry * sy, rel.z * sz);
+
+                let rad = mix(r_min, r_max, pow(fract(rnd * 73.1), 1.15));
+                let rad_eff = max(rad, px_cell * 0.90);
+                let ratio = clamp(rad / rad_eff, 0.0, 1.0);
+                let aa_gain = ratio * ratio * aa_dist;
+                if (aa_gain < 0.004) { continue; }
+
+                // 加性轮廓啃蚀：直接把锯齿裂口刻进斑块半径，形成不规则碎斑轮廓
+                let d_org = max(length(rel_s) + jag * rad_eff * 0.72, 0.0);
+                let halo_r = rad_eff * 1.72;
+                if (d_org >= halo_r) { continue; }
+
+                let inner = rad_eff * clamp(1.0 - edge_soft, 0.14, 0.86);
+                let c_val = (1.0 - smoothstep(inner, rad_eff, d_org)) * (0.55 + 0.45 * inner_tex) * aa_gain;
+                let h_val = (1.0 - smoothstep(rad_eff * 0.40, halo_r, d_org)) * (0.65 + 0.35 * inner_tex) * aa_gain;
+
+                let d_len = max(length(rel), 0.0001);
+                let dir = rel / d_len;
+                let step_rim = (1.0 - smoothstep(rad_eff * 0.35, rad_eff * 1.18, d_org)) * smoothstep(rad_eff * 0.15, rad_eff * 0.88, d_org);
+                let g_val = (dir - nrot * dot(dir, nrot)) * step_rim * aa_gain;
+
+                acc_core = max(acc_core, c_val);
+                acc_halo = max(acc_halo, h_val);
+                acc_grad += g_val;
+                let w_dom = c_val + h_val * 0.25;
+                if (w_dom > dom_w) {
+                    dom_w = w_dom;
+                    dom_rnd = fract(rnd * 97.3);
+                    dom_kind = fract(rnd * 137.9);
+                }
+            }
+        }
+    }
+
+    return OrganicFlaw(acc_core, acc_halo, acc_grad, dom_rnd, dom_kind);
+}
+
+// 7b) 非周期 3D 涂刷不均异色与被蹭磨泛白片状擦斑（连续有机域扭曲场，还原原图块状异色）
+struct PaintBlotch {
+    thin_coat: f32,    // 漆没上匀的偏薄泛浅区
+    thick_pool: f32,   // 漆刷得偏厚偏深区
+    scuff_cloud: f32,  // 被蹭掉/擦花形成的羽化泛灰粉/浅褐擦斑
+    scuff_core: f32,   // 擦伤核心处较明显的褪色露底感
+};
+
+fn eval_paint_blotches_3d(nrot: vec3<f32>, px_size: f32) -> PaintBlotch {
+    // 沿扶手木纹与手擦方向略微拉长的有机扭曲坐标
+    let q_base = vec3<f32>(nrot.x * 0.78, nrot.y * 1.28, nrot.z * 1.28);
+    let w1 = vec3<f32>(
+        fbm3(q_base * 2.3 + vec3<f32>(3.7, 14.2, 8.9)) - 0.47,
+        fbm3(q_base * 2.3 + vec3<f32>(19.4, 5.1, 11.3)) - 0.47,
+        fbm3(q_base * 2.3 + vec3<f32>(8.2, 23.6, 2.4)) - 0.47,
+    ) * 0.48;
+    let q = q_base + w1;
+
+    // 1. 没刷匀/漆层厚薄不均导致的自然块状色差（宽尺度 + 中尺度交叠）
+    let coat_lo = fbm3(q * 2.6 + vec3<f32>(11.2, 4.8, 17.5));
+    let coat_md = fbm3(q * 7.4 + w1 * 1.4 + vec3<f32>(27.9, 13.1, 6.4));
+    let coat_field = coat_lo * 0.62 + coat_md * 0.38;
+    let thin_coat = smoothstep(0.50, 0.76, coat_field);
+    let thick_pool = smoothstep(0.46, 0.24, coat_field);
+
+    // 2. 被日常蹭磨/刮擦泛白的成片不规则擦斑（顺木纹丝理羽化过渡，复刻参考图右中暗坑上方的自然擦伤晕）
+    let w_scuff_aa = 1.0 - smoothstep(0.20, 0.58, px_size * 42.0);
+    let w2 = vec3<f32>(
+        noise3(q * 8.5 + vec3<f32>(4.3, 19.7, 12.1)) - 0.5,
+        noise3(q * 8.5 + vec3<f32>(15.8, 3.2, 21.6)) - 0.5,
+        noise3(q * 8.5 + vec3<f32>(9.1, 11.4, 5.7)) - 0.5,
+    ) * 0.24;
+    let zone_gate = smoothstep(0.46, 0.74, fbm3(q * 2.4 + vec3<f32>(33.1, 9.7, 24.3)));
+    let blotch_shape = fbm3((q + w2) * 9.2 + vec3<f32>(7.4, 29.2, 16.8));
+    // 细密顺木纹擦拭丝（让擦斑顺着木纤维纹理被蹭薄褪色，不显平糊乳雾）
+    let rub_streak1 = noise3(vec3<f32>(q.x * 10.0, q.y * 42.0, q.z * 42.0) + w2 * 2.0 + vec3<f32>(21.5, 6.8, 14.2));
+    let rub_streak2 = noise3(vec3<f32>(q.x * 18.0, q.y * 78.0, q.z * 78.0) + vec3<f32>(5.2, 31.7, 9.4));
+    let rub_tex = rub_streak1 * 0.62 + rub_streak2 * 0.38;
+    let scuff_raw = zone_gate * smoothstep(0.42, 0.76, blotch_shape * 0.64 + rub_tex * 0.36);
+    let scuff_cloud = clamp(scuff_raw * 1.10, 0.0, 1.0) * w_scuff_aa;
+    let scuff_core = smoothstep(0.46, 0.86, scuff_raw) * (0.60 + 0.40 * rub_tex) * w_scuff_aa;
+
+    return PaintBlotch(thin_coat, thick_pool, scuff_cloud, scuff_core);
 }
 
 // 柔和楼梯间窗光/长条柔光箱反射环境（让透漆木纹、流平波纹与浅磕坑自然显形）
@@ -730,7 +858,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let dent_w = quat_rotate(q_inv, dent_grad_obj + macro_dn_obj);
 
         // ------------------------------------------------------------------
-        // B. 非周期 3D 长期手扶抛光包浆 vs 手汗/氧化泛雾 + 漆面细腻 3D 表面噪点
+        // B. 非周期 3D 长期手扶抛光包浆 vs 手汗/氧化泛雾 + 涂刷不均与蹭磨片状异色
         // ------------------------------------------------------------------
         let w_warp = vec3<f32>(
             fbm3(Nrot * 1.4 + vec3<f32>(4.1, 11.3, 2.7)) - 0.47,
@@ -741,23 +869,36 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let haze_mid = fbm3(Nrot * 4.6 + w_warp * 1.2 + vec3<f32>(27.5, 9.1, 4.3));
         let wear_field = smoothstep(0.32, 0.70, polish_n * 0.70 + haze_mid * 0.30);
 
-        // 非周期 3D 漆膜微噪点（中频斑驳 + 高频细腻表面微颗粒，随距离平滑抗锯齿）
-        let w_gn1 = 1.0 - smoothstep(0.16, 0.52, px_size * 34.0);
-        let w_gn2 = 1.0 - smoothstep(0.16, 0.52, px_size * 110.0);
-        let w_gn3 = 1.0 - smoothstep(0.16, 0.52, px_size * 240.0);
-        let grain3_lo = (noise3(Nrot * 34.0 + vec3<f32>(9.3, 21.7, 4.1)) - 0.5) * w_gn1;
-        let grain3_md = (noise3(Nrot * 110.0 + vec3<f32>(37.1, 12.9, 53.7)) - 0.5) * w_gn2;
-        let grain3_hi = (noise3(Nrot * 240.0 + vec3<f32>(61.7, 29.4, 17.3)) - 0.5) * w_gn3;
-        let surf_noise_3d = (grain3_lo * 0.40 + grain3_md * 0.36 + grain3_hi * 0.24) * SURFACE_GRAIN_AMP;
+        // 非周期 3D 漆膜有机色差与蹭磨擦斑（替代刻意的单像素偏白噪点）
+        let blotch = eval_paint_blotches_3d(Nrot, px_size);
+        let w_gn1 = 1.0 - smoothstep(0.16, 0.52, px_size * 26.0);
+        let w_gn2 = 1.0 - smoothstep(0.16, 0.52, px_size * 72.0);
+        let grain3_lo = (noise3(Nrot * 26.0 + vec3<f32>(9.3, 21.7, 4.1)) - 0.5) * w_gn1;
+        let grain3_md = (noise3(Nrot * 72.0 + vec3<f32>(37.1, 12.9, 53.7)) - 0.5) * w_gn2;
+        let surf_mottle_3d = (grain3_lo * 0.62 + grain3_md * 0.38) * SURFACE_GRAIN_AMP;
 
-        // 手扶区更光滑油润 (-0.075)，泛雾/氧化区更偏缎面哑光 (+0.155)
+        // 手扶区更光滑油润 (-0.075)，泛雾/氧化与蹭磨区更偏缎面哑光
         let dent_depth_all = clamp(dent1.depth * 0.60 + dent2.depth * 0.42 + dent3.depth * 0.28, 0.0, 1.0);
-        var rough = mat.roughness + mix(-0.075, 0.155, wear_field) * WEAR_AMOUNT + surf_noise_3d * 0.088 + dent_depth_all * 0.026;
-        var albedo = mat.albedo * (1.0 + surf_noise_3d * 0.072);
-        // 浅磕坑凹底有轻微积尘与微暗阴影，泛雾区轻微降低色彩饱和度并偏灰粉褐
+        var rough = mat.roughness
+                  + mix(-0.075, 0.145, wear_field) * WEAR_AMOUNT
+                  + (blotch.thin_coat * 0.055 - blotch.thick_pool * 0.025 + blotch.scuff_cloud * 0.18 + blotch.scuff_core * 0.14) * DEFECT_AMOUNT
+                  + surf_mottle_3d * 0.052
+                  + dent_depth_all * 0.026;
+        var albedo = mat.albedo * (1.0 + surf_mottle_3d * 0.048);
+        // 1) 漆没上匀的厚薄异色：薄涂偏浅暖粉褐，厚积偏深醇红褐
+        let thin_coat_col = srgb_to_linear(vec3<f32>(0.490, 0.194, 0.202));
+        let thick_pool_col = srgb_to_linear(vec3<f32>(0.320, 0.088, 0.104));
+        albedo = mix(albedo, thin_coat_col, blotch.thin_coat * DEFECT_AMOUNT * 0.32);
+        albedo = mix(albedo, thick_pool_col, blotch.thick_pool * DEFECT_AMOUNT * 0.28);
+        // 2) 被蹭磨/擦花的顺木纹羽化异色斑（克制乳白感，贴近原图被蹭薄泛浅褐红的真实擦斑）
+        let scuff_cloud_col = srgb_to_linear(vec3<f32>(0.515, 0.238, 0.248));
+        let scuff_core_col = srgb_to_linear(vec3<f32>(0.555, 0.305, 0.302));
+        albedo = mix(albedo, scuff_cloud_col, blotch.scuff_cloud * DEFECT_AMOUNT * 0.30);
+        albedo = mix(albedo, scuff_core_col, blotch.scuff_core * DEFECT_AMOUNT * 0.20);
+        // 浅磕坑凹底微暗阴影，泛雾区轻微降饱和
         albedo *= 1.0 - dent_depth_all * 0.036;
         let haze_tint = srgb_to_linear(vec3<f32>(0.44, 0.180, 0.194));
-        albedo = mix(albedo, haze_tint, wear_field * WEAR_AMOUNT * 0.16);
+        albedo = mix(albedo, haze_tint, wear_field * WEAR_AMOUNT * 0.14);
 
         // ------------------------------------------------------------------
         // C. 非周期顺纹小裂痕、老化漆裂与细微划痕（三平面平滑混合 + 2D 旋转法线梯度 + 每层足迹 AA）
@@ -830,47 +971,71 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         albedo = mix(albedo, craze_col, scratch_m * 0.24);
 
         // ------------------------------------------------------------------
-        // D. 针眼漆坑、漆面微粒凸点、零星浅色小斑点与细腻微尘噪点
+        // D. 不规则掉漆露底小斑、蹭磨浅色污斑、带受压微晕的磕坑与漆膜微凸粒（无刻意偏白像素点）
         // ------------------------------------------------------------------
-        let pit1 = eval_sparse_spot_3d(Nrot, 18.0, 0.095, 0.044, 0.092, vec3<f32>(11.7, 37.3, 19.1), px_size);
-        let pit2 = eval_sparse_spot_3d(Nrot, 44.0, 0.088, 0.046, 0.098, vec3<f32>(63.5, 14.9, 27.7), px_size);
-        let pit_m = clamp((pit1.mask * 1.0 + pit2.mask * 0.86) * view_aa * DEFECT_AMOUNT, 0.0, 1.0);
-        albedo *= 1.0 - pit_m * 0.80;
-        rough = mix(rough, 0.88, pit_m);
+        // 1) 不规则暗色磕碰小坑（带周围微弱蹭伤发哑晕，复刻参考图右下角深色小坑与周边微异色）
+        let pit1 = eval_organic_flaw_3d(Nrot, 16.0, 0.078, 0.052, 0.105, 0.45, vec3<f32>(11.7, 37.3, 19.1), px_size);
+        let pit2 = eval_organic_flaw_3d(Nrot, 34.0, 0.062, 0.055, 0.110, 0.50, vec3<f32>(63.5, 14.9, 27.7), px_size);
+        let pit_core = clamp((pit1.core * 1.0 + pit2.core * 0.82) * view_aa * DEFECT_AMOUNT, 0.0, 1.0);
+        let pit_bruise = clamp((pit1.halo - pit1.core * 0.8 + (pit2.halo - pit2.core * 0.8) * 0.7) * view_aa * DEFECT_AMOUNT, 0.0, 1.0);
+        let bruise_col = srgb_to_linear(vec3<f32>(0.50, 0.225, 0.235));
+        albedo = mix(albedo, bruise_col, pit_bruise * 0.30);
+        albedo *= 1.0 - pit_core * 0.78;
+        rough = clamp(rough + pit_bruise * 0.18, 0.12, 0.90);
+        rough = mix(rough, 0.88, pit_core);
 
-        // 漆膜包裹的小颗粒微凸（参考图右侧与中下部偶尔可见的细小漆泡/尘粒）
-        let nib1 = eval_sparse_spot_3d(Nrot, 24.0, 0.082, 0.048, 0.100, vec3<f32>(53.1, 7.9, 41.2), px_size);
-        let nib2 = eval_sparse_spot_3d(Nrot, 56.0, 0.088, 0.048, 0.096, vec3<f32>(23.7, 61.3, 15.9), px_size);
+        // 2) 漆膜包裹的不规则小漆泡/底材微凸（随漆色微凸，靠立体高光边缘显形）
+        let nib1 = eval_organic_flaw_3d(Nrot, 20.0, 0.072, 0.055, 0.115, 0.60, vec3<f32>(53.1, 7.9, 41.2), px_size);
 
-        // 零星墙漆浅色微斑点、微粉红漆点与细微浮尘噪点（复刻参考图中右侧分散的小浅点与细腻微尘）
-        let fleck = eval_sparse_spot_3d(Nrot, 34.0, 0.082, 0.036, 0.074, vec3<f32>(71.3, 19.7, 3.3), px_size);
-        let fleck_m = fleck.mask * view_aa * DEFECT_AMOUNT;
-        let fleck_col = mix(
-            srgb_to_linear(vec3<f32>(0.78, 0.74, 0.71)),
-            srgb_to_linear(vec3<f32>(0.84, 0.34, 0.42)),
-            step(0.74, fleck.rnd)
+        // 3) 局部被刮掉/磕掉表层红漆的不规则小掉漆斑（撕裂边缘 + 斑驳残漆，露出哑光浅粉褐底漆/淡木底层）
+        let chip_lg = eval_organic_flaw_3d(Nrot, 10.5, 0.068, 0.070, 0.145, 0.42, vec3<f32>(71.3, 19.7, 3.3), px_size);
+        let chip_sm = eval_organic_flaw_3d(Nrot, 21.0, 0.056, 0.064, 0.132, 0.48, vec3<f32>(29.4, 53.7, 41.9), px_size);
+
+        let chip1_core = chip_lg.core * view_aa * DEFECT_AMOUNT;
+        let chip1_halo = clamp(chip_lg.halo - chip_lg.core * 0.7, 0.0, 1.0) * view_aa * DEFECT_AMOUNT;
+        // 沉稳自然的掉漆露底色：哑光旧粉红底漆、温润浅褐木底、偶见略亮粉红漆点（绝不发刺眼白点）
+        let chip1_base_col = mix(
+            mix(
+                srgb_to_linear(vec3<f32>(0.54, 0.235, 0.252)),
+                srgb_to_linear(vec3<f32>(0.51, 0.31, 0.265)),
+                smoothstep(0.25, 0.75, chip_lg.rnd)
+            ),
+            srgb_to_linear(vec3<f32>(0.68, 0.28, 0.34)),
+            step(0.84, chip_lg.kind)
         );
-        albedo = mix(albedo, fleck_col, fleck_m * 0.74);
-        rough = mix(rough, 0.68, fleck_m * 0.58);
+        // 掉漆斑中心略带暗木/氧化深点，边缘发哑过渡（复刻原图右上角粉红掉漆斑的环状层次）
+        let chip1_inner_dark = smoothstep(0.62, 0.94, chip_lg.core) * (0.45 + 0.55 * step(0.45, chip_lg.kind));
+        let chip1_col = chip1_base_col * (1.0 - chip1_inner_dark * 0.34);
+        albedo = mix(albedo, srgb_to_linear(vec3<f32>(0.47, 0.200, 0.212)), chip1_halo * 0.30);
+        albedo = mix(albedo, chip1_col, chip1_core * 0.68);
+        rough = mix(rough, 0.74, chip1_core * 0.76);
+        rough = clamp(rough + chip1_halo * 0.14, 0.12, 0.90);
 
-        let dust = eval_sparse_spot_3d(Nrot, 88.0, 0.135, 0.044, 0.092, vec3<f32>(41.2, 19.7, 7.3), px_size);
-        let dust_m = dust.mask * view_aa * DEFECT_AMOUNT;
-        albedo = mix(albedo, srgb_to_linear(vec3<f32>(0.74, 0.71, 0.69)), dust_m * 0.45);
-        rough = mix(rough, 0.64, dust_m * 0.38);
-
-        let micro_speck = eval_sparse_spot_3d(Nrot, 155.0, 0.145, 0.055, 0.115, vec3<f32>(87.4, 33.1, 59.2), px_size);
-        let speck_m = micro_speck.mask * view_aa * DEFECT_AMOUNT;
-        let speck_col = select(
-            srgb_to_linear(vec3<f32>(0.24, 0.075, 0.085)),
-            srgb_to_linear(vec3<f32>(0.68, 0.62, 0.60)),
-            micro_speck.rnd > 0.42
+        let chip2_core = chip_sm.core * view_aa * DEFECT_AMOUNT;
+        let chip2_halo = clamp(chip_sm.halo - chip_sm.core * 0.7, 0.0, 1.0) * view_aa * DEFECT_AMOUNT;
+        let chip2_col = mix(
+            srgb_to_linear(vec3<f32>(0.52, 0.255, 0.262)),
+            srgb_to_linear(vec3<f32>(0.49, 0.34, 0.30)),
+            smoothstep(0.30, 0.78, chip_sm.rnd)
         );
-        albedo = mix(albedo, speck_col, speck_m * 0.38);
-        rough = mix(rough, 0.72, speck_m * 0.30);
+        albedo = mix(albedo, srgb_to_linear(vec3<f32>(0.46, 0.195, 0.208)), chip2_halo * 0.26);
+        albedo = mix(albedo, chip2_col, chip2_core * 0.56);
+        rough = mix(rough, 0.70, chip2_core * 0.66);
+
+        // 4) 零星不规则柔和蹭污斑（大尺幅顺纹轻蹭的羽化暗灰褐/旧漆泛哑晕，杜绝散落小白斑点）
+        let smudge = eval_organic_flaw_3d(Nrot, 9.5, 0.068, 0.088, 0.155, 0.82, vec3<f32>(41.2, 19.7, 7.3), px_size);
+        let smudge_m = (smudge.core * 0.72 + smudge.halo * 0.28) * view_aa * DEFECT_AMOUNT;
+        let smudge_col = mix(
+            srgb_to_linear(vec3<f32>(0.50, 0.30, 0.30)),
+            srgb_to_linear(vec3<f32>(0.53, 0.38, 0.36)),
+            smudge.rnd
+        );
+        albedo = mix(albedo, smudge_col, smudge_m * 0.38);
+        rough = mix(rough, 0.72, smudge_m * 0.52);
 
         let defect_dn_w = quat_rotate(
             q_inv,
-            (-pit1.grad_obj * 0.62 - pit2.grad_obj * 0.46 + nib1.grad_obj * 0.42 + nib2.grad_obj * 0.30) * view_aa * DEFECT_AMOUNT
+            (-pit1.grad_obj * 0.60 - pit2.grad_obj * 0.42 + nib1.grad_obj * 0.38 - chip_lg.grad_obj * 0.28 - chip_sm.grad_obj * 0.20) * view_aa * DEFECT_AMOUNT
         );
 
         // 合成最终世界法线与切线帧（沿木纹轴向）
