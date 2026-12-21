@@ -24,7 +24,7 @@
     header {
       max-width: 1180px;
       margin: 0 auto;
-      padding: 56px 24px 28px;
+      padding: 48px 24px 24px;
       display: flex;
       flex-wrap: wrap;
       align-items: flex-end;
@@ -40,12 +40,7 @@
       color: var(--muted);
       margin-top: 6px;
       max-width: 560px;
-      font-size: 0.98rem;
-    }
-    .header-links {
-      display: flex;
-      gap: 12px;
-      align-items: center;
+      font-size: 0.96rem;
     }
     .btn {
       display: inline-flex;
@@ -57,14 +52,131 @@
       background: var(--surface);
       color: var(--text);
       text-decoration: none;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
+      cursor: pointer;
       transition: border-color 0.2s, background 0.2s;
     }
     .btn:hover { border-color: #464b57; background: #202329; }
+
+    /* Interactive unified preview stage */
+    .stage-wrap {
+      max-width: 1180px;
+      margin: 0 auto 38px;
+      padding: 0 24px;
+    }
+    .stage {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .stage-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .stage-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+    .dot-live {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #4ade80;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
+    }
+    .stage-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pill {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      transition: all 0.18s;
+    }
+    .pill:hover { color: var(--text); border-color: #464b57; }
+    .pill.active {
+      background: var(--text);
+      color: #111214;
+      border-color: var(--text);
+      font-weight: 600;
+    }
+    .canvas-box {
+      position: relative;
+      width: 100%;
+      height: clamp(360px, 52vh, 520px);
+      background: #23252a;
+      user-select: none;
+      touch-action: none;
+    }
+    #viewer-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #viewer-canvas:active { cursor: grabbing; }
+    .canvas-hud {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      gap: 10px;
+    }
+    .hud-chip {
+      background: rgba(17, 18, 20, 0.68);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #d7dbe3;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      pointer-events: auto;
+    }
+    .hud-btn {
+      cursor: pointer;
+      transition: background 0.18s;
+    }
+    .hud-btn:hover { background: rgba(35, 38, 45, 0.88); }
+    .webgl-fallback {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
     .filters {
       max-width: 1180px;
-      margin: 0 auto 28px;
+      margin: 0 auto 22px;
       padding: 0 24px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .filter-group {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
@@ -122,7 +234,7 @@
     }
     .card:hover .thumb-wrap img { transform: scale(1.03); }
     .meta {
-      padding: 16px 18px 18px;
+      padding: 16px 18px 14px;
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
@@ -146,16 +258,27 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 0.8rem;
+      font-size: 0.82rem;
       color: var(--muted);
+      gap: 10px;
     }
-    .card-footer a {
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .card-footer a, .preview-link {
       color: var(--text);
       text-decoration: none;
+      background: none;
+      border: none;
       border-bottom: 1px solid transparent;
+      font-size: 0.82rem;
+      cursor: pointer;
+      padding: 0;
       transition: border-color 0.2s;
     }
-    .card-footer a:hover { border-color: var(--text); }
+    .card-footer a:hover, .preview-link:hover { border-color: var(--text); }
     .lightbox {
       position: fixed;
       inset: 0;
@@ -198,18 +321,40 @@
   <header>
     <div class="brand">
       <h1>Refabricate</h1>
-      <p>Manufacturing-process-driven procedural materials built with Rust, wgpu, and WGSL. Every sphere is rendered from live MRT 2K baking with mipmaps and 16× anisotropic filtering.</p>
+      <p>Procedural asset library built with Rust, wgpu, and WGSL. Drag the unified preview sphere below to inspect materials in real time.</p>
     </div>
     <div class="header-links">
       <a class="btn" href="https://github.com/Rycbartbad/Refabricate" target="_blank" rel="noopener">GitHub Repo ↗</a>
     </div>
   </header>
 
+  <section class="stage-wrap" id="preview-stage">
+    <div class="stage">
+      <div class="stage-bar">
+        <div class="stage-title">
+          <span class="dot-live"></span>
+          <span id="stage-name">Terrazzo Gray White</span>
+        </div>
+        <div class="stage-pills" id="stage-pills"></div>
+      </div>
+      <div class="canvas-box">
+        <canvas id="viewer-canvas"></canvas>
+        <div class="webgl-fallback" id="webgl-fallback">WebGL2 is unavailable in this browser. Browse the rendered previews below.</div>
+        <div class="canvas-hud">
+          <span class="hud-chip">Drag to orbit | Scroll to zoom | Double-click to reset</span>
+          <button class="hud-chip hud-btn" id="reset-view" type="button">Reset View</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <nav class="filters" aria-label="Material categories">
-    <button class="filter-btn active" data-filter="all">All (6)</button>
-    <button class="filter-btn" data-filter="terrazzo">Terrazzo (3)</button>
-    <button class="filter-btn" data-filter="tile">Tile (2)</button>
-    <button class="filter-btn" data-filter="fabric">Fabric (1)</button>
+    <div class="filter-group">
+      <button class="filter-btn active" data-filter="all">All (6)</button>
+      <button class="filter-btn" data-filter="terrazzo">Terrazzo (3)</button>
+      <button class="filter-btn" data-filter="tile">Tile (2)</button>
+      <button class="filter-btn" data-filter="fabric">Fabric (1)</button>
+    </div>
   </nav>
 
   <main>
@@ -221,61 +366,101 @@
     <div class="lightbox-cap" id="lb-cap"></div>
   </div>
 
-  <footer>Refabricate · Rust + wgpu + WGSL · Preview images hosted separately on <code>gh-pages</code> to keep clones fast.</footer>
+  <footer>Refabricate | Rust + wgpu + WGSL | Interactive WebGL2 unified studio preview</footer>
 
   <script>
     const REPO = "https://github.com/Rycbartbad/Refabricate/blob/main/";
     const ASSETS = [
       {
-        title: "Terrazzo · Gray / White",
-        sub: "3D volumetric Voronoi chips, brass-ready cement base, grinding scratches",
+        id: 0,
+        short: "Gray White",
+        title: "Terrazzo Gray White",
+        sub: "3D volumetric Voronoi chips, cement base, grinding scratches",
         cat: "terrazzo",
         img: "images/terrazzo_gray_white.webp",
         src: "shaders/materials/terrazzo/gray_white.wgsl"
       },
       {
-        title: "Terrazzo · White / Color",
+        id: 1,
+        short: "White Color",
+        title: "Terrazzo White Color",
         sub: "Warm ivory matrix with multi-hue marble & quartz aggregate",
         cat: "terrazzo",
         img: "images/terrazzo_white_color.webp",
         src: "shaders/materials/terrazzo/white_color.wgsl"
       },
       {
-        title: "Terrazzo · White / Black",
+        id: 2,
+        short: "White Black",
+        title: "Terrazzo White Black",
         sub: "High-contrast ivory cement with dark basalt aggregate",
         cat: "terrazzo",
         img: "images/terrazzo_white_black.webp",
         src: "shaders/materials/terrazzo/white_black.wgsl"
       },
       {
+        id: 3,
+        short: "Glazed Tile",
         title: "Glazed Wall Tile",
-        sub: "Kiln warp, orange-peel glaze, slim white cement grout & subtle wear",
+        sub: "Kiln warp, orange-peel glaze, slim white cement grout & wear",
         cat: "tile",
         img: "images/glazed_wall_tile.webp",
         src: "shaders/materials/tile/glazed_wall_tile.wgsl"
       },
       {
+        id: 4,
+        short: "Strip Tile",
         title: "Matte Speckled Strip Tile",
-        sub: "1:4 unglazed gray body, iron specks & recessed sand-cement joints",
+        sub: "1:4 unglazed gray body, iron specks & recessed cement joints",
         cat: "tile",
         img: "images/matte_speckled_strip_tile.webp",
         src: "shaders/materials/tile/matte_speckled_strip_tile.wgsl"
       },
       {
+        id: 5,
+        short: "Jersey Cloth",
         title: "Jersey Cloth",
-        sub: "Continuous weft-knit loop field, multi-filament twist & micro-dust",
+        sub: "Continuous weft-knit loop field, multi-filament twist & dust",
         cat: "fabric",
         img: "images/jersey_cloth.webp",
         src: "shaders/materials/fabric/jersey_cloth.wgsl"
       }
     ];
 
+    let activeMat = 0;
+
+    // Build pills
+    const pillsEl = document.getElementById("stage-pills");
+    const stageName = document.getElementById("stage-name");
+    ASSETS.forEach(a => {
+      const btn = document.createElement("button");
+      btn.className = "pill" + (a.id === activeMat ? " active" : "");
+      btn.textContent = a.short;
+      btn.dataset.id = a.id;
+      btn.addEventListener("click", () => selectMaterial(a.id, false));
+      pillsEl.appendChild(btn);
+    });
+
+    function selectMaterial(id, scrollToStage) {
+      activeMat = id;
+      const a = ASSETS.find(x => x.id === id);
+      stageName.textContent = a.title;
+      pillsEl.querySelectorAll(".pill").forEach(p => {
+        p.classList.toggle("active", Number(p.dataset.id) === id);
+      });
+      if (scrollToStage) {
+        document.getElementById("preview-stage").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      requestRender();
+    }
+
+    // Build gallery grid
     const grid = document.getElementById("gallery-grid");
     const lightbox = document.getElementById("lightbox");
     const lbImg = document.getElementById("lb-img");
     const lbCap = document.getElementById("lb-cap");
 
-    function render(filter) {
+    function renderGrid(filter) {
       const items = filter === "all" ? ASSETS : ASSETS.filter(a => a.cat === filter);
       grid.innerHTML = items.map(a => `
         <article class="card">
@@ -290,8 +475,11 @@
             <span class="tag">${a.cat}</span>
           </div>
           <div class="card-footer">
-            <span>2048×2048 MRT</span>
-            <a href="${REPO}${a.src}" target="_blank" rel="noopener">View WGSL ↗</a>
+            <span>2048x2048 MRT</span>
+            <div class="card-actions">
+              <button class="preview-link" data-mat="${a.id}" type="button">Preview 3D</button>
+              <a href="${REPO}${a.src}" target="_blank" rel="noopener">WGSL ↗</a>
+            </div>
           </div>
         </article>
       `).join("");
@@ -303,19 +491,470 @@
           lightbox.classList.add("open");
         });
       });
+
+      grid.querySelectorAll(".preview-link").forEach(el => {
+        el.addEventListener("click", () => selectMaterial(Number(el.dataset.mat), true));
+      });
     }
 
     document.querySelectorAll(".filter-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
-        render(btn.dataset.filter);
+        renderGrid(btn.dataset.filter);
       });
     });
 
     lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
     document.addEventListener("keydown", e => { if (e.key === "Escape") lightbox.classList.remove("open"); });
-    render("all");
+    renderGrid("all");
+
+    // =========================================================================
+    // Interactive Unified Studio Preview (WebGL2 + Quaternion Arcball Orbit)
+    // =========================================================================
+    const canvas = document.getElementById("viewer-canvas");
+    const gl = canvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
+    let requestRender = () => {};
+
+    if (!gl) {
+      document.getElementById("webgl-fallback").style.display = "flex";
+    } else {
+      const VS = `#version 300 es
+        const vec2 POS[3] = vec2[3](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));
+        out vec2 vUv;
+        void main() {
+          gl_Position = vec4(POS[gl_Position_idx], 0.0, 1.0);
+          vUv = POS[gl_VertexID] * 0.5 + 0.5;
+        }`.replace("gl_Position_idx", "gl_VertexID");
+
+      const FS = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 outColor;
+
+        uniform vec2 uRes;
+        uniform float uZoom;
+        uniform vec4 uQuat;
+        uniform int uMat;
+
+        float hash21(vec2 p) {
+          vec3 p3 = fract(p.xyx * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        vec2 hash22(vec2 p) {
+          vec3 p3 = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.xx + p3.yz) * p3.zy);
+        }
+        float hash31(vec3 p) {
+          vec3 p3 = fract(p * 0.1031);
+          p3 += dot(p3, p3.zyx + 31.32);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        vec3 hash33(vec3 p) {
+          vec3 p3 = fract(p * vec3(0.1031, 0.1030, 0.0973));
+          p3 += dot(p3, p3.yxz + 33.33);
+          return fract((p3.xxy + p3.yxx) * p3.zyx);
+        }
+        float noise3(vec3 p) {
+          vec3 i = floor(p), f = fract(p);
+          vec3 w = f * f * (3.0 - 2.0 * f);
+          float n000 = hash31(i + vec3(0,0,0));
+          float n100 = hash31(i + vec3(1,0,0));
+          float n010 = hash31(i + vec3(0,1,0));
+          float n110 = hash31(i + vec3(1,1,0));
+          float n001 = hash31(i + vec3(0,0,1));
+          float n101 = hash31(i + vec3(1,0,1));
+          float n011 = hash31(i + vec3(0,1,1));
+          float n111 = hash31(i + vec3(1,1,1));
+          return mix(
+            mix(mix(n000,n100,w.x), mix(n010,n110,w.x), w.y),
+            mix(mix(n001,n101,w.x), mix(n011,n111,w.x), w.y),
+            w.z
+          );
+        }
+        float fbm3(vec3 p) {
+          float s = 0.0, a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            s += a * noise3(p);
+            p = p * 2.03 + vec3(7.1, 13.7, 19.3);
+            a *= 0.5;
+          }
+          return s;
+        }
+        vec3 srgbToLin(vec3 c) { return pow(max(c, 0.0), vec3(2.2)); }
+        vec3 aces(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
+        vec3 qrot(vec4 q, vec3 v) {
+          vec3 t = 2.0 * cross(q.xyz, v);
+          return v + q.w * t + cross(q.xyz, t);
+        }
+        float rectPanel(vec3 rd, vec3 dir, vec2 halfSz, float feather) {
+          vec3 fwd = normalize(dir);
+          vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+          vec3 up = cross(fwd, side);
+          float z = dot(rd, fwd);
+          if (z <= 0.1) return 0.0;
+          vec2 proj = vec2(dot(rd, side) / z, dot(rd, up) / z);
+          vec2 d = abs(proj) - halfSz;
+          return 1.0 - smoothstep(0.0, feather, max(d.x, d.y));
+        }
+        vec3 studioEnv(vec3 rd, float rough) {
+          float y = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 hor = vec3(0.32, 0.315, 0.305);
+          vec3 zen = vec3(0.16, 0.168, 0.182);
+          vec3 gnd = vec3(0.11, 0.108, 0.104);
+          vec3 col = rd.y >= 0.0 ? mix(hor, zen, pow(clamp(rd.y, 0.0, 1.0), 0.7)) : mix(gnd, hor, pow(y * 2.0, 1.1));
+          float gain = 1.0 - smoothstep(0.28, 0.88, rough);
+          float f = 0.014 + rough * 0.28;
+          col += vec3(2.35, 2.28, 2.12) * rectPanel(rd, vec3(0.42, 0.58, 0.70), vec2(0.22, 0.28), f) * gain;
+          col += vec3(0.95, 1.04, 1.18) * rectPanel(rd, vec3(-0.72, 0.42, 0.55), vec2(0.18, 0.34), f * 1.4) * gain;
+          return col;
+        }
+
+        // 3D volumetric Voronoi terrazzo chips
+        vec3 terrazzoColor(vec3 p, int mode, out float rough, out float bump) {
+          vec3 base = mode == 0 ? srgbToLin(vec3(0.54, 0.535, 0.52))
+                    : mode == 1 ? srgbToLin(vec3(0.86, 0.85, 0.81))
+                                : srgbToLin(vec3(0.84, 0.835, 0.81));
+          float cementN = fbm3(p * 14.0) - 0.5;
+          vec3 col = base * (1.0 + cementN * 0.09);
+          rough = 0.30 + cementN * 0.08;
+          bump = cementN * 0.06;
+
+          vec3 ps = p * 9.5 + (noise3(p * 18.0) - 0.5) * 0.22;
+          vec3 ip = floor(ps), fp = fract(ps);
+          float md1 = 8.0, md2 = 8.0;
+          vec3 cid = vec3(0.0);
+          for (int z = -1; z <= 1; z++) {
+            for (int y = -1; y <= 1; y++) {
+              for (int x = -1; x <= 1; x++) {
+                vec3 o = vec3(float(x), float(y), float(z));
+                vec3 r = hash33(ip + o);
+                vec3 d = o + r - fp;
+                float dist = dot(d, d);
+                if (dist < md1) {
+                  md2 = md1; md1 = dist; cid = ip + o;
+                } else if (dist < md2) {
+                  md2 = dist;
+                }
+              }
+            }
+          }
+          float edge = sqrt(md2) - sqrt(md1);
+          float cr = hash31(cid + vec3(3.1, 7.2, 11.4));
+          float isChip = step(0.46, cr) * smoothstep(0.08, 0.14, edge);
+          vec3 chipCol;
+          if (mode == 0) {
+            float k = hash31(cid + 19.7);
+            chipCol = mix(srgbToLin(vec3(0.82, 0.81, 0.78)), srgbToLin(vec3(0.68, 0.67, 0.64)), k);
+          } else if (mode == 1) {
+            float k = hash31(cid + 19.7);
+            if (k < 0.28) chipCol = srgbToLin(vec3(0.76, 0.62, 0.45));
+            else if (k < 0.54) chipCol = srgbToLin(vec3(0.46, 0.53, 0.56));
+            else if (k < 0.76) chipCol = srgbToLin(vec3(0.68, 0.48, 0.43));
+            else chipCol = srgbToLin(vec3(0.79, 0.77, 0.72));
+          } else {
+            float k = hash31(cid + 19.7);
+            chipCol = mix(srgbToLin(vec3(0.11, 0.11, 0.115)), srgbToLin(vec3(0.28, 0.28, 0.27)), k);
+          }
+          float vein = fbm3(p * 32.0 + cid) * 0.16;
+          chipCol *= (0.92 + vein);
+          col = mix(col, chipCol, isChip);
+          rough = mix(rough, 0.18 + hash31(cid + 5.5) * 0.08, isChip);
+          bump = mix(bump, 0.02 + vein * 0.02, isChip);
+
+          // Fine aggregate pass
+          vec3 p2 = p * 22.0;
+          vec3 i2 = floor(p2), f2 = fract(p2);
+          float m2 = 8.0; vec3 id2 = vec3(0.0);
+          for (int z = -1; z <= 1; z++) {
+            for (int y = -1; y <= 1; y++) {
+              for (int x = -1; x <= 1; x++) {
+                vec3 o = vec3(float(x), float(y), float(z));
+                vec3 d = o + hash33(i2 + o + 41.0) - f2;
+                float dist = dot(d, d);
+                if (dist < m2) { m2 = dist; id2 = i2 + o; }
+              }
+            }
+          }
+          float sm = step(0.68, hash31(id2 + 9.2)) * (1.0 - smoothstep(0.05, 0.13, m2));
+          vec3 smCol = mode == 2 ? srgbToLin(vec3(0.14, 0.14, 0.145)) : srgbToLin(vec3(0.75, 0.73, 0.69));
+          col = mix(col, smCol, sm * (1.0 - isChip * 0.6) * 0.75);
+          return col;
+        }
+
+        void main() {
+          vec2 p = (vUv * 2.0 - 1.0);
+          p.x *= uRes.x / uRes.y;
+
+          vec3 ro = vec3(0.0, 0.22, 2.75) * uZoom;
+          vec3 cw = normalize(-ro);
+          vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
+          vec3 cv = cross(cu, cw);
+          vec3 rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
+
+          float bgT = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
+          float bgRad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
+          vec3 col = mix(vec3(0.22, 0.215, 0.205), vec3(0.12, 0.125, 0.135), bgT) * bgRad;
+
+          if (rd.y < -0.0001) {
+            float tf = (-1.0 - ro.y) / rd.y;
+            if (tf > 0.0 && tf < 20.0) {
+              vec3 fp = ro + rd * tf;
+              float d2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
+              float fade = exp(-0.08 * tf * tf);
+              float contact = clamp(1.0 - 0.65 * exp(-d2 * 1.25), 0.0, 1.0);
+              col = mix(col, vec3(0.21, 0.205, 0.195) * contact, fade);
+            }
+          }
+
+          float b = dot(ro, rd);
+          float c = dot(ro, ro) - 1.0;
+          float disc = b * b - c;
+          if (disc >= 0.0) {
+            float t = -b - sqrt(disc);
+            vec3 pos = ro + rd * t;
+            vec3 Ng = normalize(pos);
+            vec3 Nrot = normalize(qrot(uQuat, Ng));
+            vec3 V = -rd;
+            vec3 L1 = normalize(vec3(0.42, 0.58, 0.70));
+            vec3 L2 = normalize(vec3(-0.72, 0.36, 0.58));
+            float px = max(length(dFdx(Nrot)), length(dFdy(Nrot)));
+            float viewAA = smoothstep(0.10, 0.28, max(dot(Ng, V), 0.0));
+
+            vec3 albedo = vec3(0.5);
+            float rough = 0.5;
+            vec3 N = Ng;
+            float specMask = 1.0;
+            float fScale = 1.0;
+
+            if (uMat <= 2) {
+              float bump = 0.0;
+              albedo = terrazzoColor(Nrot, uMat, rough, bump);
+              vec3 upRef = abs(Ng.y) > 0.99 ? vec3(0.0,0.0,1.0) : vec3(0.0,1.0,0.0);
+              vec3 T = normalize(cross(upRef, Ng));
+              vec3 B = cross(Ng, T);
+              float e = 0.004;
+              float r0, bx, by;
+              terrazzoColor(normalize(Nrot + T * e), uMat, r0, bx);
+              terrazzoColor(normalize(Nrot + B * e), uMat, r0, by);
+              N = normalize(Ng + (T * (bump - bx) + B * (bump - by)) * 1.4);
+              // faint grinding scratch sheen
+              float sc = (noise3(Nrot * 28.0) - 0.5) * 0.04;
+              rough = clamp(rough + sc, 0.14, 0.52);
+              fScale = 0.95;
+            } else if (uMat == 3 || uMat == 4) {
+              bool isGlazed = (uMat == 3);
+              float scale = isGlazed ? 0.65 : 0.68;
+              vec3 pObj = Nrot * scale;
+              bool isX = abs(Nrot.x) >= abs(Nrot.y) && abs(Nrot.x) >= abs(Nrot.z);
+              bool isY = !isX && abs(Nrot.y) >= abs(Nrot.z);
+              vec2 uvDom = isX ? pObj.zy : (isY ? pObj.xz : pObj.xy);
+              vec3 objU = isX ? vec3(0.0,0.0,1.0) : vec3(1.0,0.0,0.0);
+              vec3 objV = isY ? vec3(0.0,0.0,1.0) : vec3(0.0,1.0,0.0);
+              vec4 qInv = vec4(-uQuat.xyz, uQuat.w);
+              vec3 awU = qrot(qInv, objU), awV = qrot(qInv, objV);
+              vec3 Tu = normalize(awU - Ng * dot(awU, Ng) + vec3(1e-6));
+              vec3 Tv = normalize(awV - Ng * dot(awV, Ng) + vec3(1e-6));
+
+              float cols = isGlazed ? 3.0 : 2.0;
+              float rows = isGlazed ? 6.0 : 8.0;
+              float gw = isGlazed ? 0.0062 : 0.0145;
+              vec2 g = uvDom * vec2(cols, rows);
+              vec2 id = floor(g);
+              vec2 f = fract(g);
+              float dx = min(f.x, 1.0 - f.x);
+              float dy = min(f.y, 1.0 - f.y) * (cols / rows);
+              float jx = (noise3(vec3(uvDom * 90.0, 1.0)) - 0.5) * 0.0018;
+              float jy = (noise3(vec3(uvDom * 90.0, 7.0)) - 0.5) * 0.0018;
+              dx = max(dx + jx, 0.0); dy = max(dy + jy, 0.0);
+              float inGx = 1.0 - smoothstep(gw - 0.0014, gw + 0.0014, dx);
+              float inGy = 1.0 - smoothstep(gw - 0.0014, gw + 0.0014, dy);
+              float grout = max(inGx, inGy);
+              float gux = clamp((f.x < 0.5 ? f.x : -(1.0 - f.x)) / gw, -1.0, 1.0);
+              float guy = clamp((f.y < 0.5 ? f.y : -(1.0 - f.y)) * (cols / rows) / gw, -1.0, 1.0);
+
+              float batch = 0.965 + hash21(id + vec2(5.1, 17.9)) * 0.06;
+              if (isGlazed) {
+                albedo = srgbToLin(vec3(0.76, 0.75, 0.72)) * batch;
+                float wx = (noise3(Nrot * 16.0) - 0.5) * 0.018;
+                float wy = (noise3(Nrot * 16.0 + 9.3) - 0.5) * 0.018;
+                N = normalize(Ng + (Tu * wx + Tv * wy) * (1.0 - grout));
+                rough = 0.07 + smoothstep(0.45, 0.78, noise3(Nrot * 4.2)) * 0.07;
+                vec3 gCol = srgbToLin(vec3(0.72, 0.71, 0.68));
+                float gSand = 0.93 + 0.14 * noise3(Nrot * 360.0) * viewAA;
+                albedo = mix(albedo, gCol * gSand, grout);
+                rough = mix(rough, 0.93, grout);
+                specMask = 1.0 - grout;
+              } else {
+                float cl = fbm3(Nrot * 10.0) - 0.5;
+                albedo = srgbToLin(vec3(0.41, 0.40, 0.38)) * batch * (1.0 + cl * 0.08);
+                vec2 sp1 = fract(uvDom * vec2(18.0, 18.0)) - 0.5;
+                vec2 id1 = floor(uvDom * vec2(18.0, 18.0));
+                float p1 = step(0.62, hash21(id1 + 3.1));
+                float d1 = length(sp1 - (hash22(id1 + 7.2) - 0.5) * 0.5);
+                float speck = p1 * (1.0 - smoothstep(0.03, 0.09, d1));
+                albedo = mix(albedo, srgbToLin(vec3(0.09, 0.09, 0.085)), speck * 0.9);
+                vec3 gCol = srgbToLin(vec3(0.40, 0.385, 0.355));
+                float gSand = 0.90 + 0.18 * noise3(Nrot * 280.0) * viewAA;
+                albedo = mix(albedo, gCol * gSand, grout);
+                rough = mix(0.84, 0.95, grout);
+                specMask = 0.25 * (1.0 - grout);
+                fScale = 0.35;
+              }
+
+              float wWall = (1.0 - smoothstep(0.004, 0.014, px * scale)) * viewAA;
+              float amp = (isGlazed ? 0.36 : 0.22) * wWall;
+              float gx = -gux * amp * inGx * (1.0 - inGy);
+              float gy = -guy * amp * inGy * (1.0 - inGx);
+              N = normalize(mix(N, normalize(Ng + Tu * gx + Tv * gy), grout));
+            } else {
+              // Jersey cloth (weft-knit loop field)
+              float tile = 2.45;
+              vec3 pObj = Nrot * tile;
+              bool isX = abs(Nrot.x) >= abs(Nrot.y) && abs(Nrot.x) >= abs(Nrot.z);
+              bool isY = !isX && abs(Nrot.y) >= abs(Nrot.z);
+              vec2 uv = (isX ? pObj.zy : (isY ? pObj.xz : pObj.xy)) * vec2(12.0, 15.0);
+              vec2 id = floor(uv), f = fract(uv) - 0.5;
+              float loop = exp(-pow((abs(f.x) - 0.22 + f.y * 0.22) * 7.5, 2.0));
+              float loop2 = exp(-pow((f.y - 0.16 * cos(f.x * 6.283)) * 5.2, 2.0));
+              float h = max(loop, loop2 * 0.85);
+              float wF = (1.0 - smoothstep(0.32, 0.95, px * 65.0)) * viewAA;
+              float twist = sin((f.x * 16.0 + f.y * 12.0) * 6.283) * 0.12 * wF;
+              vec3 base = srgbToLin(vec3(0.11, 0.12, 0.145));
+              float wear = smoothstep(0.45, 0.82, fbm3(Nrot * 3.8)) * 0.08;
+              albedo = base * (0.72 + 0.38 * h + twist * 0.3) + vec3(wear * 0.12);
+              // static micro-dust
+              float d = step(0.968, hash31(floor(Nrot * 130.0)));
+              albedo = mix(albedo, vec3(0.62, 0.62, 0.60), d * viewAA * 0.45);
+              vec3 upRef = abs(Ng.y) > 0.99 ? vec3(0.0,0.0,1.0) : vec3(0.0,1.0,0.0);
+              vec3 T = normalize(cross(upRef, Ng));
+              vec3 B = cross(Ng, T);
+              N = normalize(Ng + (T * (f.x * h * 0.5) + B * (f.y * loop2 * 0.4)) * wF);
+              rough = 0.88 - h * 0.08;
+              specMask = 0.12;
+              fScale = 0.35;
+            }
+
+            float NdotV = max(dot(N, V), 0.001);
+            float fRaw = (0.04 + (0.96 - rough * 0.45) * pow(1.0 - NdotV, 5.0)) * fScale;
+            float fGlaze = fRaw * specMask;
+            vec3 envRef = studioEnv(reflect(-V, N), rough);
+            float NdotL1 = max(dot(N, L1), 0.0);
+            float NdotL2 = max(dot(N, L2), 0.0);
+            vec3 shaded = albedo * (vec3(1.12, 1.09, 1.02) * NdotL1 * 1.05 + vec3(0.42, 0.45, 0.50) * NdotL2 * 0.45 + studioEnv(N, 1.0) * 0.82);
+            shaded = shaded * (1.0 - fGlaze) + envRef * fGlaze * 1.1;
+            shaded += albedo * vec3(0.14, 0.135, 0.13) * max(-Ng.y, 0.0) * 0.38;
+            float rim = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);
+            shaded += vec3(0.06, 0.065, 0.072) * rim;
+            col = shaded;
+          }
+          outColor = vec4(aces(col), 1.0);
+        }`;
+
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          console.error(gl.getShaderInfoLog(s));
+        }
+        return s;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog);
+      gl.useProgram(prog);
+
+      const uRes = gl.getUniformLocation(prog, "uRes");
+      const uZoom = gl.getUniformLocation(prog, "uZoom");
+      const uQuat = gl.getUniformLocation(prog, "uQuat");
+      const uMat = gl.getUniformLocation(prog, "uMat");
+
+      let quat = [0.0, 0.0, 0.0, 1.0];
+      let zoom = 1.0;
+      let dragging = false;
+      let lastX = 0, lastY = 0;
+      let rafPending = false;
+
+      function qMul(a, b) {
+        return [
+          a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+          a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+          a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+          a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2]
+        ];
+      }
+      function qNorm(q) {
+        const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+        return [q[0]/l, q[1]/l, q[2]/l, q[3]/l];
+      }
+      function qAxis(ax, ay, az, angle) {
+        const h = angle * 0.5, s = Math.sin(h);
+        return [ax * s, ay * s, az * s, Math.cos(h)];
+      }
+      function applyDrag(dx, dy) {
+        const h = canvas.clientHeight || 480;
+        const speed = 2.6 * zoom / h;
+        const qx = qAxis(0, 1, 0, -dx * speed);
+        const qy = qAxis(1, 0, 0, -dy * speed);
+        quat = qNorm(qMul(qMul(qy, qx), quat));
+      }
+
+      function draw() {
+        rafPending = false;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+        const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w; canvas.height = h;
+        }
+        gl.viewport(0, 0, w, h);
+        gl.uniform2f(uRes, w, h);
+        gl.uniform1f(uZoom, zoom);
+        gl.uniform4f(uQuat, quat[0], quat[1], quat[2], quat[3]);
+        gl.uniform1i(uMat, activeMat);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      requestRender = function() {
+        if (!rafPending) {
+          rafPending = true;
+          requestAnimationFrame(draw);
+        }
+      };
+
+      canvas.addEventListener("pointerdown", e => {
+        dragging = true;
+        lastX = e.clientX; lastY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener("pointermove", e => {
+        if (!dragging) return;
+        applyDrag(e.clientX - lastX, e.clientY - lastY);
+        lastX = e.clientX; lastY = e.clientY;
+        requestRender();
+      });
+      canvas.addEventListener("pointerup", () => { dragging = false; });
+      canvas.addEventListener("pointercancel", () => { dragging = false; });
+      canvas.addEventListener("wheel", e => {
+        e.preventDefault();
+        zoom = Math.min(2.4, Math.max(0.55, zoom * Math.exp(e.deltaY * 0.0012)));
+        requestRender();
+      }, { passive: false });
+      canvas.addEventListener("dblclick", () => {
+        quat = [0, 0, 0, 1]; zoom = 1.0; requestRender();
+      });
+      document.getElementById("reset-view").addEventListener("click", () => {
+        quat = [0, 0, 0, 1]; zoom = 1.0; requestRender();
+      });
+      window.addEventListener("resize", requestRender);
+      requestRender();
+    }
   </script>
 </body>
 </html>
