@@ -92,7 +92,7 @@ struct TileJoint {
     edge_smudge: f32,  // 擦缝海绵残留在砖边微倒角处的薄砂浆雾
 };
 
-fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
+fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
     let id_x = floor(g.x) - TILE_COLS * floor(floor(g.x) / TILE_COLS);
     let id_y = floor(g.y) - TILE_ROWS * floor(floor(g.y) / TILE_ROWS);
@@ -111,8 +111,10 @@ fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
     let d_y = max(d_y_raw + j_y, 0.0);
     let d_min = min(d_x, d_y);
 
-    let in_gx = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_x);
-    let in_gy = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_y);
+    // One texel of coverage at bake time; one projected pixel for live relief.
+    let width = max(footprint * TILE_COLS, vec2<f32>(1e-6));
+    let in_gx = saturate(0.5 + (GROUT_HALF_W - d_x) / width.x);
+    let in_gy = saturate(0.5 + (GROUT_HALF_W - d_y) / width.y);
     let grout_mask = max(in_gx, in_gy);
 
     // 连续平滑倒角（按 X/Y 各自距离独立计算再相加，彻底消除十字路口 45° 硬折缝与重叠）
@@ -150,7 +152,7 @@ const NORMAL_PACK_SCALE: f32 = 16.0; // 放大 16 倍存入 8-bit 法线贴图�
 @fragment
 fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let h = glaze_height(uv);
-    let tj = eval_tile_joint(uv);
+    let tj = eval_tile_joint(uv, fwidth(uv));
 
     // 单砖随机微倾（轻微且自然，避免相邻瓷砖反光错位过猛）
     let tilt_rnd = dh_hash22(tj.tile_id + vec2<f32>(11.7, 29.3)) - 0.5;
@@ -304,7 +306,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     let px_size = detail.footprint;
     let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
     let p_obj = uv.p;
-    let mat = sample_tile_3d(p_obj, Ng, uv.dx, uv.dy);
+    let mat = sample_tile_3d(p_obj, Ng, uv.dx * 0.8, uv.dy * 0.8);
 
     let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
     let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
@@ -325,7 +327,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     var lip_cast_shadow: f32 = 1.0;
     let L1 = input.light;
     if (grout_w > 0.02) {
-        let tj_r = eval_tile_joint(uv_dom);
+        let fw = abs(uv.dx) + abs(uv.dy);
+        let tj_r = eval_tile_joint(uv_dom, select(select(fw.xy, fw.xz, is_y), fw.zy, is_x));
         // 非对称有机凹槽截面：边缘平缓收口、中段坡度饱满（层次分明而非陡崖或平板）
         let g_asym = noise3(P * 48.0 + vec3<f32>(2.3, 8.7, 4.1));
         let g_depth = noise3(P * 76.0 + vec3<f32>(13.5, 1.9, 6.4));

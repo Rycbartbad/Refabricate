@@ -73,7 +73,7 @@ struct TileJoint {
     edge_smudge: f32,
 };
 
-fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
+fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
     let id_x = floor(g.x) - TILE_COLS * floor(floor(g.x) / TILE_COLS);
     let id_y = floor(g.y) - TILE_ROWS * floor(floor(g.y) / TILE_ROWS);
@@ -92,8 +92,10 @@ fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
     let d_y = max(d_y_raw + j_y, 0.0);
     let d_min = min(d_x, d_y);
 
-    let in_gx = 1.0 - smoothstep(GROUT_HALF_W - 0.0018, GROUT_HALF_W + 0.0018, d_x);
-    let in_gy = 1.0 - smoothstep(GROUT_HALF_W - 0.0018, GROUT_HALF_W + 0.0018, d_y);
+    // One texel of coverage at bake time; one projected pixel for live relief.
+    let width = max(footprint * TILE_COLS, vec2<f32>(1e-6));
+    let in_gx = saturate(0.5 + (GROUT_HALF_W - d_x) / width.x);
+    let in_gy = saturate(0.5 + (GROUT_HALF_W - d_y) / width.y);
     let grout_mask = max(in_gx, in_gy);
 
     // 通体砖直角微倒边
@@ -137,7 +139,7 @@ const NORMAL_PACK_SCALE: f32 = 4.0;
 @fragment
 fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let h = body_height(uv);
-    let tj = eval_tile_joint(uv);
+    let tj = eval_tile_joint(uv, fwidth(uv));
 
     // 单砖轻微窑变倾角（压制/贴装误差）
     let tilt_rnd = dh_hash22(tj.tile_id + vec2<f32>(11.7, 29.3)) - 0.5;
@@ -250,7 +252,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     let px_size = detail.footprint;
     let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
     let p_obj = uv.p;
-    let mat = sample_tile_3d(p_obj, Ng, uv.dx, uv.dy);
+    let mat = sample_tile_3d(p_obj, Ng, uv.dx * 0.8, uv.dy * 0.8);
 
     let T = surface_tangent(Ng, vec3<f32>(1, 0, 0));
     let B = cross(Ng, T);
@@ -280,7 +282,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         let Tu = normalize((axis_u_w - Ng * dot(axis_u_w, Ng)) + vec3<f32>(1e-6));
         let Tv = normalize((axis_v_w - Ng * dot(axis_v_w, Ng)) + vec3<f32>(1e-6));
 
-        let tj_r = eval_tile_joint(uv_dom);
+        let fw = abs(uv.dx) + abs(uv.dy);
+        let tj_r = eval_tile_joint(uv_dom, select(select(fw.xy, fw.xz, is_y), fw.zy, is_x));
         let g_asym = noise3(P * 42.0 + vec3<f32>(2.3, 8.7, 4.1));
         let g_depth = noise3(P * 68.0 + vec3<f32>(13.5, 1.9, 6.4));
         let g_prof = noise3(P * 120.0 + vec3<f32>(5.2, 11.8, 3.3));
