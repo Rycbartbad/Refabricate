@@ -286,8 +286,6 @@ struct TileJoint {
     tile_id: vec2<f32>,
     grout_u_x: f32,
     grout_u_y: f32,
-    in_gx: f32,
-    in_gy: f32,
     d_x: f32,
     d_y: f32,
     edge_smudge: f32,
@@ -312,7 +310,7 @@ fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let d_y = max(d_y_raw + j_y, 0.0);
     let d_min = min(d_x, d_y);
 
-    // One texel of coverage at bake time; one projected pixel for live relief.
+    // One texel of coverage at bake time.
     let width = max(footprint * TILE_COLS, vec2<f32>(1e-6));
     let in_gx = saturate(0.5 + (GROUT_HALF_W - d_x) / width.x);
     let in_gy = saturate(0.5 + (GROUT_HALF_W - d_y) / width.y);
@@ -344,7 +342,7 @@ fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     // 勾缝抹灰后残留在砖边的轻微水泥浮灰
     let smudge_n = tile_fbm(uv + vec2<f32>(0.27, 0.71), 40.0);
     let edge_smudge = (1.0 - smoothstep(0.0, 1.8, (d_min - GROUT_HALF_W) / 0.012)) * (1.0 - grout_mask) * smoothstep(0.32, 0.72, smudge_n);
-    return TileJoint(grout_mask, vec2<f32>(sx, sy), bevel_ao, vec2<f32>(id_x, id_y), grout_u_x, grout_u_y, in_gx, in_gy, d_x, d_y, edge_smudge);
+    return TileJoint(grout_mask, vec2<f32>(sx, sy), bevel_ao, vec2<f32>(id_x, id_y), grout_u_x, grout_u_y, d_x, d_y, edge_smudge);
 }
 
 fn body_height(uv: vec2<f32>) -> f32 {
@@ -520,8 +518,12 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         let wall_amp = (0.22 + 0.14 * g_depth) * w_wall;
         let s_x = sin(abs(u_x_irr) * 2.55) * mix(1.0, 0.52, smoothstep(0.74, 1.0, abs(u_x_irr)));
         let s_y = sin(abs(u_y_irr) * 2.55) * mix(1.0, 0.52, smoothstep(0.74, 1.0, abs(u_y_irr)));
-        let wall_x = -sign(u_x_irr) * max(s_x, 0.0) * wall_amp * tj_r.in_gx * (1.0 - tj_r.in_gy);
-        let wall_y = -sign(u_y_irr) * max(s_y, 0.0) * wall_amp * tj_r.in_gy * (1.0 - tj_r.in_gx);
+        // Taper relief across the whole junction, independently of the sharp tile mask.
+        let d = vec2<f32>(tj_r.d_x, tj_r.d_y) / GROUT_HALF_W;
+        let relief = smoothstep(vec2<f32>(0.55), vec2<f32>(1.75), d.yx)
+                   * (1.0 - smoothstep(vec2<f32>(0.60), vec2<f32>(1.35), d));
+        let wall_x = -sign(u_x_irr) * s_x * wall_amp * relief.x;
+        let wall_y = -sign(u_y_irr) * s_y * wall_amp * relief.y;
 
         // 粗砂水泥砂浆三层起伏
         let gm1 = (noise3(P * 145.0 + vec3<f32>(4.7, 9.2, 2.5)) - 0.5) * w_gm1;
@@ -533,8 +535,11 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         let gn3 = (noise3(P * 520.0 + vec3<f32>(19.2, 5.1, 14.3)) - 0.5) * w_gn1;
         let gn4 = (noise3(P * 1050.0 + vec3<f32>(6.8, 17.9, 4.2)) - 0.5) * w_gn2;
 
-        let gx_g = wall_x + gm1 * 0.48 + gm3 * 0.36 + gn1 * 0.46 + gn2 * 0.30;
-        let gy_g = wall_y + gm2 * 0.48 + gm4 * 0.36 + gn3 * 0.46 + gn4 * 0.30;
+        // Sharpen only the finest normal slopes, keeping the original albedo and peak tilt.
+        let fine = vec2<f32>(gn2, gn4);
+        let grain = fine * (1.5 - 2.0 * fine * fine);
+        let gx_g = wall_x + gm1 * 0.48 + gm3 * 0.36 + gn1 * 0.46 + grain.x * 0.30;
+        let gy_g = wall_y + gm2 * 0.48 + gm4 * 0.36 + gn3 * 0.46 + grain.y * 0.30;
         let grout_n_w = normalize(Ng + Tu * gx_g + Tv * gy_g);
         N = normalize(mix(N, grout_n_w, grout_w));
 
@@ -543,8 +548,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         // 随球体旋转的真实砖唇遮挡阴影
         let l_u = dot(L1, Tu);
         let l_v = dot(L1, Tv);
-        let occ_x = smoothstep(-0.20, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * tj_r.in_gx * (1.0 - tj_r.in_gy);
-        let occ_y = smoothstep(-0.20, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * tj_r.in_gy * (1.0 - tj_r.in_gx);
+        let occ_x = smoothstep(-0.20, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * relief.x;
+        let occ_y = smoothstep(-0.20, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * relief.y;
         let occ = clamp(max(occ_x, occ_y) * (0.72 + 0.50 * g_depth), 0.0, 1.0) * w_wall;
         lip_cast_shadow = mix(1.0, 1.0 - 0.12 * occ, grout_w);
     }

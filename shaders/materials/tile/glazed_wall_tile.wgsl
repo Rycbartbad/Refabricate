@@ -305,14 +305,12 @@ struct TileJoint {
     tile_id: vec2<f32>,
     grout_u_x: f32,    // 竖向砖缝横截面位置 (-1..1)
     grout_u_y: f32,    // 横向砖缝横截面位置 (-1..1)
-    in_gx: f32,        // 是否位于竖向砖缝内 (0..1)
-    in_gy: f32,        // 是否位于横向砖缝内 (0..1)
     d_x: f32,          // 距竖向砖缝中心距离
     d_y: f32,          // 距横向砖缝中心距离
     edge_smudge: f32,  // 擦缝海绵残留在砖边微倒角处的薄砂浆雾
 };
 
-fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
+fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
     let id_x = floor(g.x) - TILE_COLS * floor(floor(g.x) / TILE_COLS);
     let id_y = floor(g.y) - TILE_ROWS * floor(floor(g.y) / TILE_ROWS);
@@ -331,10 +329,8 @@ fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let d_y = max(d_y_raw + j_y, 0.0);
     let d_min = min(d_x, d_y);
 
-    // One texel of coverage at bake time; one projected pixel for live relief.
-    let width = max(footprint * TILE_COLS, vec2<f32>(1e-6));
-    let in_gx = saturate(0.5 + (GROUT_HALF_W - d_x) / width.x);
-    let in_gy = saturate(0.5 + (GROUT_HALF_W - d_y) / width.y);
+    let in_gx = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_x);
+    let in_gy = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_y);
     let grout_mask = max(in_gx, in_gy);
 
     // 连续平滑倒角（按 X/Y 各自距离独立计算再相加，彻底消除十字路口 45° 硬折缝与重叠）
@@ -364,7 +360,7 @@ fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     // 海绵擦缝后残留在砖缝外缘的一层极浅砂浆薄雾
     let smudge_n = tile_fbm(uv + vec2<f32>(0.27, 0.71), 48.0);
     let edge_smudge = (1.0 - smoothstep(0.0, 0.55, bevel_t)) * (1.0 - grout_mask) * smoothstep(0.35, 0.72, smudge_n);
-    return TileJoint(grout_mask, vec2<f32>(sx, sy), bevel_ao, vec2<f32>(id_x, id_y), grout_u_x, grout_u_y, in_gx, in_gy, d_x, d_y, edge_smudge);
+    return TileJoint(grout_mask, vec2<f32>(sx, sy), bevel_ao, vec2<f32>(id_x, id_y), grout_u_x, grout_u_y, d_x, d_y, edge_smudge);
 }
 
 const NORMAL_PACK_SCALE: f32 = 16.0; // 放大 16 倍存入 8-bit 法线贴图，消除柔缓釉面的量化色带/等高线边界
@@ -372,7 +368,7 @@ const NORMAL_PACK_SCALE: f32 = 16.0; // 放大 16 倍存入 8-bit 法线贴图�
 @fragment
 fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let h = glaze_height(uv);
-    let tj = eval_tile_joint(uv, fwidth(uv));
+    let tj = eval_tile_joint(uv);
 
     // 单砖随机微倾（轻微且自然，避免相邻瓷砖反光错位过猛）
     let tilt_rnd = dh_hash22(tj.tile_id + vec2<f32>(11.7, 29.3)) - 0.5;
@@ -526,7 +522,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     let px_size = detail.footprint;
     let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
     let p_obj = uv.p;
-    let mat = sample_tile_3d(p_obj, Ng, uv.dx * 0.8, uv.dy * 0.8);
+    let mat = sample_tile_3d(p_obj, Ng, uv.dx, uv.dy);
 
     let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
     let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
@@ -547,8 +543,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     var lip_cast_shadow: f32 = 1.0;
     let L1 = input.light;
     if (grout_w > 0.02) {
-        let fw = abs(uv.dx) + abs(uv.dy);
-        let tj_r = eval_tile_joint(uv_dom, select(select(fw.xy, fw.xz, is_y), fw.zy, is_x));
+        let tj_r = eval_tile_joint(uv_dom);
         // 非对称有机凹槽截面：边缘平缓收口、中段坡度饱满（层次分明而非陡崖或平板）
         let g_asym = noise3(P * 48.0 + vec3<f32>(2.3, 8.7, 4.1));
         let g_depth = noise3(P * 76.0 + vec3<f32>(13.5, 1.9, 6.4));
@@ -568,8 +563,12 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         let wall_amp = (0.42 + 0.28 * g_depth) * w_wall;
         let s_x = sin(abs(u_x_irr) * 2.55) * mix(1.0, 0.45, smoothstep(0.72, 1.0, abs(u_x_irr)));
         let s_y = sin(abs(u_y_irr) * 2.55) * mix(1.0, 0.45, smoothstep(0.72, 1.0, abs(u_y_irr)));
-        let wall_x = -sign(u_x_irr) * max(s_x, 0.0) * wall_amp * tj_r.in_gx * (1.0 - tj_r.in_gy);
-        let wall_y = -sign(u_y_irr) * max(s_y, 0.0) * wall_amp * tj_r.in_gy * (1.0 - tj_r.in_gx);
+        // Taper relief across the whole junction, independently of the tile mask.
+        let d = vec2<f32>(tj_r.d_x, tj_r.d_y) / GROUT_HALF_W;
+        let relief = smoothstep(vec2<f32>(0.55), vec2<f32>(1.75), d.yx)
+                   * (1.0 - smoothstep(vec2<f32>(0.60), vec2<f32>(1.35), d));
+        let wall_x = -sign(u_x_irr) * s_x * wall_amp * relief.x;
+        let wall_y = -sign(u_y_irr) * s_y * wall_amp * relief.y;
 
         // 中频海绵擦抹起伏（随屏幕足迹自动平滑过滤）
         let gm1 = (noise3(P * 185.0 + vec3<f32>(4.7, 9.2, 2.5)) - 0.5) * w_gm1;
@@ -594,8 +593,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
         // 使用真实旋转切线基 (Tu, Tv) 计算砖唇凹槽遮挡阴影，阴影准确跟随球体角度与主光方向变化！
         let l_u = dot(L1, Tu);
         let l_v = dot(L1, Tv);
-        let occ_x = smoothstep(-0.18, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * tj_r.in_gx * (1.0 - tj_r.in_gy);
-        let occ_y = smoothstep(-0.18, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * tj_r.in_gy * (1.0 - tj_r.in_gx);
+        let occ_x = smoothstep(-0.18, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * relief.x;
+        let occ_y = smoothstep(-0.18, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * relief.y;
         let occ = clamp(max(occ_x, occ_y) * (0.72 + 0.52 * g_depth), 0.0, 1.0) * w_wall;
         lip_cast_shadow = mix(1.0, 1.0 - 0.24 * occ, grout_w);
     }
