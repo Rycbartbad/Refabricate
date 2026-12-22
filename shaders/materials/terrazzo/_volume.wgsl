@@ -659,8 +659,8 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     let min_guard = select(select(0.056, 0.054, is_gray_white), 0.042, tight_pack);
     let cl_min1 = select(select(0.18, 0.155, is_gray_white), 0.125, tight_pack);
     let cl_min2 = select(select(0.15, 0.135, is_gray_white), 0.105, tight_pack);
-    let cross_gap1 = select(select(0.0038, 0.0036, is_gray_white), 0.0026, tight_pack);
-    let cross_gap2 = select(select(0.0032, 0.0030, is_gray_white), 0.0022, tight_pack);
+    let cross_gap1 = select(select(0.0038, 0.0036, is_gray_white), 0.0026, tight_pack) / AGGREGATE_DENSITY;
+    let cross_gap2 = select(select(0.0032, 0.0030, is_gray_white), 0.0022, tight_pack) / AGGREGATE_DENSITY;
 
     let hit1 = voronoi_stone_layer_3d(p3 * s1, s1, cfg.dens1, sh1, sh_var, min_guard, seed1);
     let sd1_surf = surface_sd_3d(hit1.sd, hit1.edge_grad, ng);
@@ -879,8 +879,11 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
 
 fn terrazzo_surface(input: MaterialInput, params: MaterialParams, cfg: Terrazzo3DConfig) -> MaterialSurface {
     let coords = material_coords(input, params, TERRAZZO_VOLUME_M);
-    let ng = input.normal;
-    let s = eval_terrazzo_3d(coords.p, ng, cfg, coords.footprint);
+    let s = eval_terrazzo_3d(coords.p, input.normal, cfg, coords.footprint);
+    return finish_terrazzo(s, input.normal, params);
+}
+
+fn finish_terrazzo(s: SurfaceSample3D, ng: vec3f, params: MaterialParams) -> MaterialSurface {
     let delta = s.normal_delta - ng * dot(s.normal_delta, ng);
     let tangent = surface_tangent(ng, s.scratch_dir);
     let groove = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);

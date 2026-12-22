@@ -1,7 +1,7 @@
 // @static-preview
 // 建筑水磨石地面建模（Architectural Terrazzo Floor）
 // 特性：2048×2048 MRT 完整 PBR 烘焙（12 级 Mipmap + 16× 各向异性过滤）
-//       三层级配无缝凸多边形骨料、差异化磨耗微浮雕、真实 3.6mm 氧化做旧黄铜分隔条、
+//       三维骨料水平切面、差异化磨耗微浮雕、真实 3.6mm 氧化做旧黄铜分隔条、
 //       十字接缝与铜条边缘积污、世界空间无重复做旧包浆与踩踏光泽反差、双层固化剂 PBR
 struct Uniforms {
     resolution: vec2<f32>,
@@ -15,14 +15,6 @@ struct Uniforms {
 
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
-@group(0) @binding(1)
-var terrazzo_tex: texture_2d<f32>;
-@group(0) @binding(2)
-var terrazzo_sampler: sampler;
-@group(0) @binding(3)
-var terrazzo_normal_tex: texture_2d<f32>;
-@group(0) @binding(4)
-var terrazzo_aniso_tex: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -49,13 +41,26 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
 // ==========================================
 override PRESET: i32 = 0;
 
-// #include "materials/terrazzo/_bake.wgsl"
+// #include "materials/terrazzo/_surface.wgsl"
 // #include "geometry/floor.wgsl"
 // #include "lighting/studio.wgsl"
 
+const FLOOR_CUT_M = 1.52;
+const FLOOR_UP = vec3f(0, 1, 0);
+
 @fragment
 fn fs_bake(in: VertexOutput) -> BakeOutput {
-    return bake_terrazzo_2d(in.uv, PRESET, false);
+    let xz = (vec2f(in.uv.x, 1.0 - in.uv.y) - 0.5) * FLOOR_CUT_M;
+    let p = vec3f(xz.x, 0, xz.y) / TERRAZZO_VOLUME_M;
+    var cfg = stone_preset(PRESET);
+    // Apply wear in continuous world space below, not once per repeated bay.
+    cfg.dirt_amount = 0.0;
+    let sample = eval_terrazzo_3d(p, FLOOR_UP, cfg, max(length(dpdx(p)), length(dpdy(p))));
+    let surface = finish_terrazzo(sample, FLOOR_UP, default_material_params());
+    var data = pack_stone(surface, FLOOR_UP);
+    // Upward normals need only XZ; reserve Y for binder/aggregate coverage.
+    data.normal_height.y = sample.chip_mask;
+    return data;
 }
 
 // ==========================================
@@ -96,7 +101,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var col = floor_env_color(rd, 0.0);
 
     if (hit_floor) {
-        let N_geo = vec3<f32>(0.0, 1.0, 0.0);
+        let cfg = stone_preset(PRESET);
         let V = -rd;
 
         let bay_coord = pos.xz / FLOOR_BAY_SIZE;
@@ -134,32 +139,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             r_dy = vec2<f32>(dpy.z, -dpy.x);
             rot_c = 0.0; rot_s = -1.0;
         }
-        let bay_off = dh_hash22(bay_id + vec2<f32>(7.1, 19.3));
+        // Each non-periodic cut must cover a whole bay plus a filtering margin.
+        let margin = (FLOOR_CUT_M - FLOOR_BAY_SIZE) * 0.5;
+        let bay_off = (dh_hash22(bay_id + vec2f(7.1, 19.3)) - 0.5) * margin;
         let bay_lum = 0.96 + dh_hash21(bay_id + vec2<f32>(13.7, 5.9)) * 0.08;
         let bay_warm = (dh_hash21(bay_id + vec2<f32>(29.3, 11.7)) - 0.5) * 0.04;
         let bay_tint = vec3<f32>(1.0 + bay_warm, 1.0, 1.0 - bay_warm) * bay_lum;
 
-        let tile = 1.0 / TERRAZZO_REPEAT_M;
-        var mat = sample_terrazzo_baked_2d(
-            terrazzo_tex, terrazzo_normal_tex, terrazzo_aniso_tex, terrazzo_sampler,
-            r_p * tile + bay_off, r_dx * tile, r_dy * tile
-        );
-        mat.normal_ts = vec3<f32>(
-            mat.normal_ts.x * rot_c + mat.normal_ts.y * rot_s,
-            -mat.normal_ts.x * rot_s + mat.normal_ts.y * rot_c,
-            mat.normal_ts.z
-        );
-        mat.scratch_dir = vec2<f32>(
-            mat.scratch_dir.x * rot_c + mat.scratch_dir.y * rot_s,
-            -mat.scratch_dir.x * rot_s + mat.scratch_dir.y * rot_c
-        );
+        let cut_uv = 0.5 + (r_p + bay_off) / FLOOR_CUT_M;
+        let grad = min(1.0, 0.25 * margin / aa_strip) / FLOOR_CUT_M;
+        var data = sample_stone(cut_uv, r_dx * grad, r_dy * grad);
+        let chip = data.normal_height.y;
+        let nxz = (data.normal_height.xz * 255.0 - 128.0) / 190.0;
+        let ny = sqrt(max(0.0, 1.0 - dot(nxz, nxz)));
+        data.normal_height.y = ((ny - 1.0) * 190.0 + 128.0) / 255.0;
+        var mat = unpack_stone(FLOOR_UP, default_material_params(), data);
+        let unrotate = mat2x2f(rot_c, -rot_s, rot_s, rot_c);
+        var normal = vec3f(unrotate * mat.normal.xz, mat.normal.y);
+        var direction = unrotate * mat.tangent.xz;
+        var metallic = 0.0;
         mat.albedo *= bay_tint;
 
         // 铜条邻近区富浆微过渡（现实浇筑时大骨料无法贴死铜条，贴边略富水泥浆与微积污）
-        let edge_mortar = (1.0 - smoothstep(BRASS_HALF_WIDTH, BRASS_HALF_WIDTH + 0.0085, min_edge)) * mat.chip_mask;
-        var edge_binder_col = srgb_to_linear(vec3<f32>(0.32, 0.30, 0.28));
-        if (PRESET == 1) { edge_binder_col = srgb_to_linear(vec3<f32>(0.83, 0.82, 0.78)); }
-        else if (PRESET == 2) { edge_binder_col = srgb_to_linear(vec3<f32>(0.55, 0.55, 0.53)); }
+        let edge_mortar = (1.0 - smoothstep(BRASS_HALF_WIDTH, BRASS_HALF_WIDTH + 0.0085, min_edge)) * chip;
+        let edge_binder_col = srgb_to_linear(cfg.binder_srgb);
         mat.albedo = mix(mat.albedo, edge_binder_col * bay_tint, edge_mortar * 0.35);
 
         // 世界空间连续无重复脏污 + 踩踏光泽轨迹
@@ -185,31 +188,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // 铜条两侧缝隙天然更易积蓄拖地水渍与灰尘
         let strip_dirt_bias = 1.0 - smoothstep(BRASS_HALF_WIDTH, BRASS_HALF_WIDTH + 0.022, min_edge);
 
-        var w_dirt_amt: f32 = 0.58;
-        var w_chip_porosity: f32 = 0.62;
-        var w_mix_w: f32 = 0.88;
-        var sealer_str: f32 = 0.20;
-        var w_dirt_col = mix(
-            srgb_to_linear(vec3<f32>(0.10, 0.08, 0.06)),
-            srgb_to_linear(vec3<f32>(0.36, 0.30, 0.22)),
-            mat.chip_mask
-        );
-        if (PRESET == 1) {
-            w_dirt_amt = 0.30;
-            w_chip_porosity = 0.42;
-            w_mix_w = 0.52;
-            sealer_str = 0.22;
-            w_dirt_col = srgb_to_linear(vec3<f32>(0.56, 0.50, 0.41));
-        } else if (PRESET == 2) {
-            w_dirt_amt = 0.48;
-            w_chip_porosity = 0.50;
-            w_mix_w = 0.76;
-            sealer_str = 0.22;
-            w_dirt_col = srgb_to_linear(vec3<f32>(0.25, 0.22, 0.18));
-        }
-        let w_porosity = mix(1.0, w_chip_porosity, mat.chip_mask);
+        let w_dirt_amt = cfg.dirt_amount;
+        let w_dirt_col = mix(srgb_to_linear(cfg.dirt_binder_srgb), srgb_to_linear(cfg.dirt_chip_srgb), chip);
+        let w_porosity = mix(1.0, cfg.chip_porosity, chip);
         let w_dirt = clamp((world_grime * inner_mottle + strip_dirt_bias * 0.35) * w_dirt_amt * w_porosity, 0.0, 0.90);
-        mat.albedo = mix(mat.albedo, w_dirt_col * (0.85 + 0.30 * mid_n), w_dirt * w_mix_w);
+        mat.albedo = mix(mat.albedo, w_dirt_col * (0.85 + 0.30 * mid_n), w_dirt * cfg.dirt_mix_w);
         // 踩踏高流量区抛光提亮、脏污积灰区粗糙变哑
         let traffic_burnish = (1.0 - world_grime) * w_dirt_amt * 0.12;
         mat.roughness = clamp(mat.roughness + w_dirt * 0.28 - traffic_burnish, 0.14, 0.96);
@@ -226,26 +209,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             is_x_strip
         );
         let seam_bevel = (1.0 - groove_m) * smoothstep(BRASS_HALF_WIDTH - 0.0003, BRASS_HALF_WIDTH + 0.0005, min_edge);
-        mat.normal_ts = normalize(mat.normal_ts + vec3<f32>(strip_axis_dir * seam_bevel * 0.22, 0.0));
+        normal = normalize(normal + vec3f(strip_axis_dir * seam_bevel * 0.22, 0.0));
 
-        // 真实建筑做旧黄铜分隔条（3.6mm 宽：中心踩踏抛亮、边缘青铜氧化发暗、微倒角、横跨微磨痕、十字接缝）
+        // 氧化成深棕铜色的黄铜分隔条（3.6mm 宽）
         let brass_m = 1.0 - smoothstep(BRASS_HALF_WIDTH - aa_strip, BRASS_HALF_WIDTH + aa_strip, min_edge);
         if (brass_m > 0.001) {
             let along_pos = select(pos.x, pos.z, is_x_strip);
             let across_norm = clamp(min_edge / BRASS_HALF_WIDTH, 0.0, 1.0); // 0 = 中心脊, 1 = 紧邻水泥边缘
 
-            // 中心亮黄铜 vs 边缘受潮碱蚀氧化深古铜
+            // 氧化层覆盖整条，仅在踩磨较多的中心局部透出暗铜色。
             let patina_n = fbm(pos.xz * 7.5 + vec2<f32>(11.2, 5.4));
-            let edge_tarnish = clamp(pow(across_norm, 2.2) * 0.72 + (world_grime * 0.45 + patina_n * 0.30) * 0.42, 0.0, 0.92);
-            let bright_brass = srgb_to_linear(vec3<f32>(0.88, 0.72, 0.44));
-            let tarnished_brass = srgb_to_linear(vec3<f32>(0.42, 0.33, 0.21));
-            var brass_albedo = mix(bright_brass, tarnished_brass, edge_tarnish);
+            let wear = (1.0 - smoothstep(0.0, 0.88, across_norm)) * (1.0 - world_grime)
+                * (1.0 - smoothstep(0.22, 0.68, patina_n));
+            let oxide = srgb_to_linear(vec3f(0.32, 0.255, 0.185)) * (0.75 + 0.5 * patina_n);
+            let worn_brass = srgb_to_linear(vec3f(0.54, 0.425, 0.27));
+            var brass_albedo = mix(oxide, worn_brass, wear);
 
             // 非周期高频脚踩拉丝与横跨打磨细纹（消除 1D sin 摩尔纹）
             let scuff_n = fbm(vec2<f32>(along_pos * 18.0, min_edge * 220.0) + vec2<f32>(3.1, 7.7));
             let micro_scuff = value_noise(pos.xz * 190.0 + vec2<f32>(17.3, 4.9));
-            var brass_rough = clamp(0.18 + edge_tarnish * 0.34 + (scuff_n - 0.5) * 0.10 + (micro_scuff - 0.5) * 0.06, 0.14, 0.68);
-            var brass_metal = mix(1.0, 0.68, edge_tarnish * 0.75);
+            var brass_rough = mix(0.56, 0.33, wear) + (scuff_n - 0.5) * 0.10 + (micro_scuff - 0.5) * 0.06;
+            var brass_metal = mix(0.48, 0.88, wear);
 
             // 十字交叉口微小拼缝与轻微搭接暗影
             let is_junction = max_edge < BRASS_HALF_WIDTH * 1.45;
@@ -265,45 +249,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             mat.albedo = mix(mat.albedo, brass_albedo, brass_m);
             mat.roughness = mix(mat.roughness, brass_rough, brass_m);
-            mat.metallic = mix(mat.metallic, brass_metal, brass_m);
-            mat.normal_ts = normalize(mix(mat.normal_ts, brass_n_ts, brass_m));
-            mat.scratch_dir = normalize(mix(mat.scratch_dir, brass_dir, brass_m));
-            mat.scratch_mask = mix(mat.scratch_mask, 0.35, brass_m);
-            mat.chip_mask = mix(mat.chip_mask, 0.0, brass_m);
+            metallic = brass_metal * brass_m;
+            normal = normalize(mix(normal, brass_n_ts, brass_m));
+            direction = mix(direction, brass_dir, brass_m);
         }
 
         // 重建严格正交切线帧
-        let T = vec3<f32>(1.0, 0.0, 0.0);
-        let B = vec3<f32>(0.0, 0.0, 1.0);
-        let N_p = normalize(T * mat.normal_ts.x + B * mat.normal_ts.y + N_geo * mat.normal_ts.z);
-        let T_s_raw = T * mat.scratch_dir.x + B * mat.scratch_dir.y;
-        let T_s = normalize(T_s_raw - N_p * dot(T_s_raw, N_p) + vec3<f32>(0.0001, 0.0, 0.0));
+        let N_p = normal.xzy;
+        let T_s = surface_tangent(N_p, vec3f(direction.x, 0, direction.y));
         let B_s = normalize(cross(N_p, T_s));
 
-        let aniso = mix(0.02, 0.42, mat.scratch_mask * mix(0.45, 1.0, max(mat.chip_mask, mat.metallic)));
-        let clearcoat = sealer_str * clamp(1.0 - world_grime * w_dirt_amt * 0.85, 0.15, 1.0) * (1.0 - mat.metallic) * mix(0.18, 0.92, mat.chip_mask);
-        let cc_rough = clamp(0.22 + world_grime * 0.14 + mat.scratch_mask * 0.10, 0.18, 0.48);
+        let aniso = mix(mat.anisotropy, 0.16, brass_m);
+        let clearcoat = mat.clearcoat * (1.0 - world_grime * w_dirt_amt * 0.85) * (1.0 - brass_m);
+        let cc_rough = mat.clearcoat_roughness;
         let ao = mix(0.74, 1.0, groove_m);
 
-        var direct = eval_terrazzo_pbr_2d(
+        var direct = eval_floor_pbr(
             N_p, T_s, B_s, V, vec3<f32>(1.4, 1.6, 1.0), vec3<f32>(2.35, 2.20, 2.00),
-            mat.albedo, mat.roughness, mat.metallic, aniso, clearcoat, cc_rough
+            mat.albedo, mat.roughness, metallic, aniso, clearcoat, cc_rough
         );
-        direct += eval_terrazzo_pbr_2d(
+        direct += eval_floor_pbr(
             N_p, T_s, B_s, V, vec3<f32>(-1.1, 0.85, 0.55), vec3<f32>(0.68, 0.78, 0.92),
-            mat.albedo, mat.roughness, mat.metallic, aniso, clearcoat, cc_rough
+            mat.albedo, mat.roughness, metallic, aniso, clearcoat, cc_rough
         );
 
         let R = reflect(-V, N_p);
         let NdotV = max(dot(N_p, V), 0.001);
-        let f0 = mix(vec3<f32>(0.04), mat.albedo, mat.metallic);
+        let f0 = mix(vec3<f32>(0.04), mat.albedo, metallic);
         let f_ibl = f0 + (max(vec3<f32>(1.0 - mat.roughness), f0) - f0) * pow(1.0 - NdotV, 5.0);
         let f_cc_ibl = 0.04 + (max(1.0 - cc_rough, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
         let cc_energy = 1.0 - clearcoat * f_cc_ibl;
 
         let env_spec = floor_env_color(R, mat.roughness) * f_ibl * (1.0 - mat.roughness * 0.52) * 1.10;
         let cc_ibl = floor_env_color(R, cc_rough) * f_cc_ibl * clearcoat * (1.0 - cc_rough * 0.45) * 0.90;
-        let ambient = mat.albedo * (vec3<f32>(1.0) - f_ibl) * (1.0 - mat.metallic) * floor_env_color(N_p, 1.0) * 0.50;
+        let ambient = mat.albedo * (vec3<f32>(1.0) - f_ibl) * (1.0 - metallic) * floor_env_color(N_p, 1.0) * 0.50;
 
         col = direct + ((ambient + env_spec) * cc_energy + cc_ibl) * ao;
 

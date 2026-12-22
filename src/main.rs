@@ -221,7 +221,8 @@ impl ApplicationHandler for App {
                 if self.mouse_pressed {
                     let dx = x - self.last_cursor.0;
                     let dy = y - self.last_cursor.1;
-                    let h = self.uniforms.resolution[1].max(1.0);
+                    let [width, height] = self.uniforms.resolution;
+                    let short_side = width.min(height).max(1.0);
                     let zoom = self.uniforms.zoom.max(0.45);
 
                     // 3D 场景环绕相机（缩放越大/越近，拖动越慢越稳）
@@ -229,10 +230,14 @@ impl ApplicationHandler for App {
                     self.drag_offset.0 += dx * orbit_gain;
                     self.drag_offset.1 += dy * orbit_gain;
 
-                    // 材质球四元数旋转：按当前缩放下的球面正面投影弧长严格 1:1 跟手
-                    // d = 2.75 * zoom, r = 1.0, f = 2.1 => Δθ = (2 / H) * (d - r) / f
-                    let front_dist = (2.75 * zoom - 1.0).max(0.18);
-                    let rad_per_px = (2.0 / h) * (front_dist / 2.1);
+                    // Match the preview camera distance in units of the shared half-size.
+                    let distance = if self.uniforms.preview_flags & 1 != 0 {
+                        4.3
+                    } else {
+                        2.75
+                    };
+                    let front_dist = (distance * zoom - 1.0).max(0.18);
+                    let rad_per_px = (2.0 / short_side) * (front_dist / 2.1);
                     let q_y = quat_from_axis_angle([0.0, 1.0, 0.0], -dx * rad_per_px);
                     let q_x = quat_from_axis_angle([1.0, 0.0, 0.0], -dy * rad_per_px);
                     // 右乘屏幕空间增量四元数：无万向锁，任意 360° 翻滚拖动方向始终与屏幕一致

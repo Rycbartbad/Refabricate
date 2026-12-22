@@ -107,10 +107,13 @@ impl Renderer {
     }
 
     pub fn render(&mut self, uniforms: &Uniforms) -> Result<(), wgpu::SurfaceError> {
-        let Some(material) = &self.material else {
+        let Some(material) = &mut self.material else {
             return Ok(());
         };
-        material.update(&self.queue, uniforms);
+        if let Err(err) = material.update(&self.device, &self.queue, uniforms) {
+            eprintln!("Surface bake failed: {err}");
+            return Ok(());
+        }
         let output = self.surface.get_current_texture()?;
         let view = output
             .texture

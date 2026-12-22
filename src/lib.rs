@@ -37,8 +37,20 @@ pub struct MaterialPipeline {
     pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     uniform_buffer: wgpu::Buffer,
+    surface_bake: Option<SurfaceBake>,
     pub has_presets: bool,
     pub animated: bool,
+}
+
+struct SurfaceBake {
+    source: String,
+    format: wgpu::TextureFormat,
+    preset: Option<i32>,
+    key: (bool, f32),
+}
+
+fn surface_key(u: &Uniforms) -> (bool, f32) {
+    (u.preview_flags & 1 != 0, u.material_scale.max(0.0001))
 }
 
 fn bake_count(module: &naga::Module) -> Result<usize, String> {
@@ -86,6 +98,21 @@ impl MaterialPipeline {
             .iter()
             .any(|(_, o)| o.name.as_deref() == Some("PRESET"));
         let mut constants = HashMap::new();
+        let surface_bake = module
+            .overrides
+            .iter()
+            .any(|(_, o)| o.name.as_deref() == Some("SURFACE_BOX"))
+            .then(|| {
+                let key = surface_key(uniforms);
+                constants.insert("SURFACE_BOX".into(), f64::from(u8::from(key.0)));
+                constants.insert("SURFACE_SCALE".into(), f64::from(key.1));
+                SurfaceBake {
+                    source: source.to_owned(),
+                    format,
+                    preset,
+                    key,
+                }
+            });
         if let Some(value) = preset.filter(|_| has_presets) {
             constants.insert("PRESET".into(), value as f64);
         }
@@ -249,13 +276,34 @@ impl MaterialPipeline {
             pipeline,
             bindings,
             uniform_buffer,
+            surface_bake,
             has_presets,
             animated,
         })
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uniforms: &Uniforms,
+    ) -> Result<(), String> {
+        if let Some(bake) = &self.surface_bake
+            && bake.key != surface_key(uniforms)
+        {
+            // Both passes must agree on the atlas projection. Swap only after baking succeeds.
+            *self = Self::new(
+                device,
+                queue,
+                bake.format,
+                &bake.source,
+                bake.preset,
+                uniforms,
+            )?;
+            return Ok(());
+        }
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+        Ok(())
     }
 
     pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -505,6 +553,21 @@ mod tests {
     }
 
     #[test]
+    fn surface_bake_key_ignores_view_and_light() {
+        let mut u = Uniforms::default();
+        let key = surface_key(&u);
+        u.preview_flags = (2 << 8) | (1 << 16);
+        u.quat = [0.0, 1.0, 0.0, 0.0];
+        u.zoom = 2.0;
+        assert_eq!(surface_key(&u), key);
+        u.preview_flags |= 1;
+        assert_ne!(surface_key(&u), key);
+        u.preview_flags = 0;
+        u.material_scale = 2.0;
+        assert_ne!(surface_key(&u), key);
+    }
+
+    #[test]
     fn every_material_supports_a_custom_mesh() {
         let root = Path::new("shaders/materials");
         for category in root
@@ -539,15 +602,20 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{entry:?}: {e:?}"));
                 let mut source = wgsl_include::load_wgsl_with_includes(&entry).unwrap();
-                source.push_str(include_str!("../examples/mesh.wgsl"));
+                let stone = entry.starts_with("shaders/materials/terrazzo");
+                source.push_str(if stone {
+                    include_str!("../examples/terrazzo_mesh.wgsl")
+                } else {
+                    include_str!("../examples/mesh.wgsl")
+                });
                 let module = naga::front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{entry:?}: {}", e.emit_to_string(&source)));
-                assert!(
-                    module
-                        .entry_points
-                        .iter()
-                        .all(|e| matches!(e.name.as_str(), "vs_mesh" | "fs_mesh" | "fs_bake"))
-                );
+                assert!(module.entry_points.iter().all(|e| matches!(
+                    e.name.as_str(),
+                    "vs_mesh" | "fs_mesh" | "fs_bake"
+                ) || stone
+                    && matches!(e.name.as_str(), "vs_uv" | "fs_uv")));
+                assert_eq!(bake_count(&module).unwrap(), 3, "{entry:?}");
                 assert!(
                     !module
                         .global_variables
@@ -625,10 +693,8 @@ mod tests {
                 .unwrap();
         let valid = compile(&source).unwrap();
         assert!(valid.has_presets && !valid.animated);
-        let invalid = source.replace(
-            "bake_terrazzo_2d(in.uv,",
-            "bake_terrazzo_2d(in.uv * u.time,",
-        );
+        let invalid = source.replace("stone_preset(PRESET)", "stone_preset(i32(u.time))");
+        assert_ne!(invalid, source);
         assert!(compile(&invalid).is_err());
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Regression test"),

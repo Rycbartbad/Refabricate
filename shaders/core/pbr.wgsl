@@ -112,7 +112,7 @@ fn eval_coated_ggx(
     return (base_brdf * cc_att + vec3<f32>(cc_spec)) * L_col * NdotL;
 }
 
-fn eval_terrazzo_pbr_2d(
+fn eval_floor_pbr(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,

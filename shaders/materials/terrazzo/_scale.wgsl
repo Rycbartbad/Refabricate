@@ -1,12 +1,11 @@
 // Nominal Voronoi cell pitch, not the diameter of the cut stone.
-// The 2D bake needs an integer number of cells at every grade.
-const TERRAZZO_REPEAT_M = 1.52;
-const TERRAZZO_VOLUME_M = TERRAZZO_REPEAT_M * 0.5;
+const TERRAZZO_VOLUME_M = 0.76;
+// Scale aggregate spacing independently of surface wear.
+const AGGREGATE_DENSITY = 2.0;
 
 fn aggregate_pitch_m(preset: i32) -> vec3<f32> {
-    switch preset {
-        case 1: { return TERRAZZO_REPEAT_M / vec3<f32>(80, 120, 196); }
-        case 2: { return TERRAZZO_REPEAT_M / vec3<f32>(76, 108, 180); }
-        default: { return TERRAZZO_REPEAT_M / vec3<f32>(76, 104, 176); }
-    }
+    var cells = vec3f(76, 104, 176);
+    if (preset == 1) { cells = vec3f(80, 120, 196); }
+    if (preset == 2) { cells = vec3f(76, 108, 180); }
+    return (2.0 * TERRAZZO_VOLUME_M) / (cells * AGGREGATE_DENSITY);
 }

@@ -102,7 +102,7 @@ cargo run --bin export_8k -- --material shaders/materials/tile/glazed_wall_tile.
 
 ## Metric dimensions and validation
 
-Use meters for object positions and `offset`, and meters per pixel for `dx` and `dy`. Apply model scale before sampling and express directions in the resulting frame. Multiply millimeter positions by `0.001`. The dimensionless density `scale` defaults to `1`; `2` halves the pitch. The sphere is 600 mm in diameter and the box is 468 × 432 × 324 mm. Camera zoom does not change these dimensions.
+Use meters for object positions and `offset`, and meters per pixel for `dx` and `dy`. Apply model scale before sampling and express directions in the resulting frame. Multiply millimeter positions by `0.001`. The dimensionless density `scale` defaults to `1`; `2` halves the pitch. The sphere diameter and cube edge length are both 600 mm. Camera zoom does not change these dimensions.
 
 These are design targets, not measurements from physical samples:
 
@@ -111,7 +111,7 @@ These are design targets, not measurements from physical samples:
 | Glazed / matte tile | Pitch including grout 300 × 150 / 240 × 60 mm, joint width 3 / 7 mm |
 | Jersey | 1 mm stitch pitch, 96 mm bake repeat |
 | Lacquered wood / black paint | 300 / 150 mm bake repeat, not coating thickness |
-| All terrazzo presets | Volume and floor share [aggregate cell pitches](shaders/materials/terrazzo/_scale.wgsl) of about 7.8–20 mm, not cut chip diameters |
+| All terrazzo presets | Preview and floor sample the same [3D presets](shaders/materials/terrazzo/_presets.wgsl) with [aggregate cell pitches](shaders/materials/terrazzo/_scale.wgsl) of about 3.9–10 mm, not cut chip diameters |
 
 `studio` retains the material-specific display lighting. `neutral` and `raking` share a white light, intensity and shading model; only incidence changes. Cycle rigs with `L` in the viewer. Run `cargo test --bin export_8k metric_previews -- --ignored --nocapture` on a GPU to compare surface channels across three lights on both shapes and check surface positions and grout pitch. Set `MATERIAL_PREVIEW_DIR` to keep the comparison renders.
 
@@ -123,7 +123,11 @@ Call `material_input(position, normal, eye - position, light_direction)` in unif
 
 [MaterialParams](shaders/core/material.wgsl) defaults to positive `scale=1`, zero `offset`, white linear `tint`, `roughness_bias=0` and `normal_strength=1`. The mapping is `position * scale + offset`; higher scale increases density.
 
-The three terrazzo modules need no textures. For the other five, first run `fs_bake` with a fullscreen triangle passing upward-positive UV at location 0. Generate mipmaps for its three `rgba8unorm` outputs. Bind those textures at group 0 bindings 1, 3 and 4 respectively, with a filtering repeat sampler at binding 2. See [native baking](src/lib.rs).
+All eight previews run `fs_bake` with a fullscreen triangle passing upward-positive UV at location 0. Generate mipmaps for its three `rgba8unorm` outputs. Bind those textures at group 0 bindings 1, 3 and 4 respectively, with a filtering repeat sampler at binding 2. See [native baking](src/lib.rs).
+
+Terrazzo cuts the original 3D field into a padded 3 × 2 surface atlas. Both preview passes use the same `SURFACE_BOX` and `SURFACE_SCALE` overrides. Changing shape or density requires a new bake; camera, rigid rotation and lighting changes reuse the atlas. Scale and offset are bake inputs, not sampling adjustments.
+
+For arbitrary terrazzo meshes use [terrazzo_mesh.wgsl](examples/terrazzo_mesh.wgsl) instead of the generic example. Supply non-overlapping UVs at location 3. Run `vs_uv`/`fs_uv` without culling, dilate chart borders into padding before generating mipmaps, then draw with `vs_mesh`/`fs_mesh`. Re-bake when object-space positions, normals or UVs change.
 
 ## Built-in Uniforms
 

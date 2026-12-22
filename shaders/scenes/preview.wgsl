@@ -18,8 +18,7 @@ struct Uniforms {
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
-const SPHERE_RADIUS_M = 0.300;
-const BOX_HALF_SIZE_M = vec3<f32>(0.234, 0.216, 0.162);
+// #include "geometry/_preview_sizes.wgsl"
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -39,11 +38,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndc = in.uv * 2.0 - 1.0;
     let p = vec2<f32>(ndc.x * aspect, ndc.y);
 
-    let ro = vec3<f32>(0.0, 0.066, 0.825) * max(u.zoom, 0.45);
+    let box = (u.preview_flags & 1u) != 0u;
+    // Allow for the cube's space diagonal at any rotation.
+    let distance_m = SPHERE_RADIUS_M * select(2.75, 4.3, box);
+    let ro = vec3f(0.0, 0.08, 1.0) * distance_m * max(u.zoom, 0.45);
     let cw = normalize(-ro);
     let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
     let cv = cross(cu, cw);
-    let focal = 2.1;
+    let focal = 2.1 * min(aspect, 1.0);
     let rd = normalize(p.x * cu + p.y * cv + focal * cw);
 
     let rig = (u.preview_flags >> 8u) & 255u;
@@ -63,8 +65,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     params.scale = u.material_scale;
 
     var accum = vec4<f32>(0.0);
-    let box = (u.preview_flags & 1u) != 0u;
-    for (var i = 0u; i < select(1u, 3u, box); i++) {
+    // FXC needs a static bound to unroll indexed face access.
+    for (var i = 0u; i < 3u; i++) {
+        if (!box && i != 0u) { continue; }
         var input = base;
         var normal = sphere.normal;
         var coverage = sphere.coverage;

@@ -1,4 +1,4 @@
-// #include "core/material.wgsl"
+// #include "_grout.wgsl"
 // materials/tile/glazed_wall_tile.wgsl — 纯色釉面墙砖（含砖缝几何、微倒角、单砖微倾与微弱使用痕迹）
 // 物理工艺层级：
 //   1. tile_grid   : 矩形墙砖分格 + 哑光水泥填缝槽 + 施釉边缘微倒角 + 单砖随机微倾与批次色差
@@ -6,17 +6,6 @@
 //   3. orange_peel : 高温熔融釉浆流平残留的中频橘皮波纹（打弯矩形灯光直边）
 //   4. dimples     : 釉面气泡破开后未完全填平的浅碗状愈合酒窝（细腻浅凹）
 //   5. wear        : 极轻微擦拭水雾痕迹与填缝边缘微积灰
-
-@group(0) @binding(1)
-var tile_tex: texture_2d<f32>;
-@group(0) @binding(2)
-var tile_sampler: sampler;
-@group(0) @binding(3)
-var tile_normal_tex: texture_2d<f32>;
-@group(0) @binding(4)
-var tile_aniso_tex: texture_2d<f32>;
-
-// #include "core/noise.wgsl"
 
 // ==========================================
 // 1. 釉面高度场与 MRT 无缝烘焙（2048×2048 + 12 级 Mipmap）
@@ -70,25 +59,11 @@ fn glaze_height(uv: vec2<f32>) -> f32 {
     return 0.5 + kiln_warp + orange_peel - dimple_big - dimple_sml;
 }
 
-// #include "core/bake.wgsl"
-
 const TILE_COLS: f32 = 3.0;          // 无缝平铺横向砖数（整数）
 const TILE_ROWS: f32 = 6.0;          // 无缝平铺纵向砖数（经典 2:1 长条墙砖）
 const TILE_PITCH_M = 0.300; // Center to center, including the joint.
 const GROUT_HALF_W = 0.003 * 0.5 / TILE_PITCH_M;
 const BEVEL_W = 0.005 / TILE_PITCH_M;
-
-struct TileJoint {
-    grout_mask: f32,
-    bevel_slope: vec2<f32>,
-    bevel_ao: f32,
-    tile_id: vec2<f32>,
-    grout_u_x: f32,    // 竖向砖缝横截面位置 (-1..1)
-    grout_u_y: f32,    // 横向砖缝横截面位置 (-1..1)
-    d_x: f32,          // 距竖向砖缝中心距离
-    d_y: f32,          // 距横向砖缝中心距离
-    edge_smudge: f32,  // 擦缝海绵残留在砖边微倒角处的薄砂浆雾
-};
 
 fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
@@ -167,7 +142,6 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     ny = ny * (1.0 - tj.grout_mask) + tile_tilt.y + tj.bevel_slope.y;
 
     // 仅在非砖缝区域使用柔和釉面法线（避免粗砂浆法线被 NORMAL_PACK_SCALE=16 裁切削平！）
-    // 填缝剂的粗糙砂粒凹凸法线移至 fs_main 全精度实时计算
     nx = nx * (1.0 - tj.grout_mask);
     ny = ny * (1.0 - tj.grout_mask);
 
@@ -201,50 +175,25 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let depth_ao_var = 0.80 + 0.40 * tile_noise(uv + vec2<f32>(0.53, 0.29), 42.0);
     let lip_shadow = mix(clamp(0.74 / depth_ao_var, 0.68, 0.88), 1.0, smoothstep(0.0, 0.46 + 0.18 * (depth_ao_var - 0.80), dist_from_lip));
     var grout_col = srgb_to_linear(vec3<f32>(0.73, 0.72, 0.69)) * grout_grain * lip_shadow;
-    let albedo = mix(tile_col, grout_col, tj.grout_mask);
+    let age = tile_noise(uv + vec2f(0.17, 0.73), 4.0);
+    grout_col *= mix(vec3f(1), vec3f(0.85, 0.82, 0.76), smoothstep(0.38, 0.76, age));
+    let warp = tile_noise(uv + vec2f(0.39, 0.25), 4.0);
+    let film = smoothstep(0.42, 0.76, tile_noise(uv + vec2f(0.32, -0.24) * warp, 3.0));
+    let drops = saturate(eval_water_drop(uv, 20.0, 0.38, vec2f(3.1, 7.7))
+                       + eval_water_drop(uv, 38.0, 0.28, vec2f(19.4, 2.3)));
+    let scratches = saturate(eval_straight_scratch(uv, 12.0, 0.42, vec2f(5.2, 13.9))
+                           + eval_straight_scratch(uv, 22.0, 0.30, vec2f(29.1, 4.6)));
+    let tint = mix(vec3f(1), vec3f(0.985, 0.98, 0.965), drops * 0.65);
+    let worn = tile_col * tint * (1.0 - film * 0.042 - scratches * 0.028);
+    let albedo = mix(worn, grout_col, tj.grout_mask);
 
     // 光滑釉面粗糙度（0.05 ~ 0.14），擦缝雾边微哑，填缝剂极哑光 0.92
     let slope_len = length(vec2<f32>(nx, ny));
     let tile_rough = clamp(0.068 + thickness_n * 0.025 + slope_len * 0.30 + wipe_mask * 0.055 + edge_dust * 0.18 + tj.edge_smudge * 0.22, 0.045, 0.48);
-    let rough = mix(tile_rough, 0.92, tj.grout_mask);
+    let rough = mix(min(0.96, tile_rough + film * 0.22 + drops * 0.38 + scratches * 0.36), 0.92, tj.grout_mask);
     let final_h = mix(clamp(h, 0.0, 1.0), 0.05, tj.grout_mask);
 
-    var out: BakeOutput;
-    out.albedo_rough = vec4<f32>(albedo, rough);
-    out.normal_height = vec4<f32>(
-        clamp(nx * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        clamp(ny * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        1.0,
-        final_h
-    );
-    out.aniso_data = vec4<f32>(0.5, 1.0, 0.0, 1.0 - tj.grout_mask);
-    return out;
-}
-
-// ==========================================
-// 2. 单材质球预览（带清晰边缘的矩形顶灯反射，检验釉面波浪起伏与酒窝）
-// ==========================================
-
-struct Material {
-    albedo: vec3<f32>,
-    roughness: f32,
-    normal_obj: vec3<f32>,
-    glaze_mask: f32,
-};
-
-fn sample_tile_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> Material {
-    let w = pow(abs(n), vec3<f32>(10.0));
-    let weights = w / (w.x + w.y + w.z);
-
-    let ar = textureSampleGrad(tile_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let normal = projected_normal(tile_normal_tex, tile_sampler, p, dpx, dpy, n, weights, NORMAL_PACK_SCALE);
-    let ad = textureSampleGrad(tile_aniso_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-
-    return Material(ar.rgb, ar.a, normal, ad.a);
+    return bake_tile(TILE_CONFIG, uv, tj, albedo, rough, vec2f(nx, ny), final_h);
 }
 
 fn eval_water_drop(uv: vec2<f32>, cells: f32, prob: f32, seed: vec2<f32>) -> f32 {
@@ -293,132 +242,8 @@ fn eval_straight_scratch(uv: vec2<f32>, cells: f32, prob: f32, seed: vec2<f32>) 
 }
 
 const MATERIAL_MODEL = MODEL_GLAZE;
+const TILE_CONFIG = TileConfig(TILE_PITCH_M * TILE_COLS, GROUT_HALF_W, NORMAL_PACK_SCALE, true);
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let Ng = input.normal;
-    let V = input.view;
-    let detail = material_coords(input, params, 1.0);
-    let P = detail.p;
-    let px_size = detail.footprint;
-    let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
-    let p_obj = uv.p;
-    let mat = sample_tile_3d(p_obj, Ng, uv.dx, uv.dy);
-
-    let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
-    let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
-    let uv_dom = select(select(p_obj.xy, p_obj.xz, is_y), p_obj.zy, is_x);
-    let obj_u = select(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), is_y), vec3<f32>(0.0, 0.0, 1.0), is_x);
-    let obj_v = select(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), is_y), vec3<f32>(0.0, 1.0, 0.0), is_x);
-
-    let axis_u_w = obj_u;
-    let axis_v_w = obj_v;
-    let Tu = normalize((axis_u_w - Ng * dot(axis_u_w, Ng)) + vec3<f32>(1e-6));
-    let Tv = normalize((axis_v_w - Ng * dot(axis_v_w, Ng)) + vec3<f32>(1e-6));
-
-    var N = normalize(mat.normal_obj);
-
-    // 填缝剂区域全精度实时计算
-    let grout_w = 1.0 - mat.glaze_mask;
-    var grout_albedo_detail: f32 = 1.0;
-    var lip_cast_shadow: f32 = 1.0;
-    let L1 = input.light;
-    if (grout_w > 0.02) {
-        let tj_r = eval_tile_joint(uv_dom);
-        // 非对称有机凹槽截面：边缘平缓收口、中段坡度饱满（层次分明而非陡崖或平板）
-        let g_asym = noise3(P * 48.0 + vec3<f32>(2.3, 8.7, 4.1));
-        let g_depth = noise3(P * 76.0 + vec3<f32>(13.5, 1.9, 6.4));
-        let g_prof = noise3(P * 135.0 + vec3<f32>(5.2, 11.8, 3.3));
-        let u_x_irr = clamp(tj_r.grout_u_x + (g_asym - 0.5) * 0.42 + (g_prof - 0.5) * 0.16, -1.0, 1.0);
-        let u_y_irr = clamp(tj_r.grout_u_y + (g_prof - 0.5) * 0.42 + (g_asym - 0.5) * 0.16, -1.0, 1.0);
-
-        // 解析频率过滤 + 掠射角抗锯齿衰减（正视保留清晰砂粒质感，仅在远景与边缘抑制摩尔纹）
-        let view_aa = smoothstep(0.10, 0.28, max(dot(Ng, V), 0.0));
-        let w_wall = (1.0 - smoothstep(0.0040, 0.012, uv.footprint)) * view_aa;
-        let w_gm1 = (1.0 - smoothstep(0.38, 1.05, px_size * 185.0)) * view_aa;
-        let w_gm3 = (1.0 - smoothstep(0.35, 0.98, px_size * 310.0)) * view_aa;
-        let w_gn1 = (1.0 - smoothstep(0.35, 0.95, px_size * 620.0)) * view_aa;
-        let w_gn2 = (1.0 - smoothstep(0.32, 0.88, px_size * 1300.0)) * view_aa;
-
-        // 中段坡度包络：边缘平缓（避免硬折崖），中段饱满凹陷（拉开明暗层次）
-        let wall_amp = (0.42 + 0.28 * g_depth) * w_wall;
-        let s_x = sin(abs(u_x_irr) * 2.55) * mix(1.0, 0.45, smoothstep(0.72, 1.0, abs(u_x_irr)));
-        let s_y = sin(abs(u_y_irr) * 2.55) * mix(1.0, 0.45, smoothstep(0.72, 1.0, abs(u_y_irr)));
-        // Taper relief across the whole junction, independently of the tile mask.
-        let d = vec2<f32>(tj_r.d_x, tj_r.d_y) / GROUT_HALF_W;
-        let relief = smoothstep(vec2<f32>(0.55), vec2<f32>(1.75), d.yx)
-                   * (1.0 - smoothstep(vec2<f32>(0.60), vec2<f32>(1.35), d));
-        let wall_x = -sign(u_x_irr) * s_x * wall_amp * relief.x;
-        let wall_y = -sign(u_y_irr) * s_y * wall_amp * relief.y;
-
-        // 中频海绵擦抹起伏（随屏幕足迹自动平滑过滤）
-        let gm1 = (noise3(P * 185.0 + vec3<f32>(4.7, 9.2, 2.5)) - 0.5) * w_gm1;
-        let gm2 = (noise3(P * 185.0 + vec3<f32>(15.1, 3.6, 11.8)) - 0.5) * w_gm1;
-        let gm3 = (noise3(P * 310.0 + vec3<f32>(7.3, 14.2, 8.9)) - 0.5) * w_gm3;
-        let gm4 = (noise3(P * 310.0 + vec3<f32>(21.4, 6.1, 1.7)) - 0.5) * w_gm3;
-
-        // 高频洁净白水泥微砂粒（随屏幕足迹自动平滑过滤）
-        let gn1 = (noise3(P * 620.0 + vec3<f32>(3.1, 7.4, 1.9)) - 0.5) * w_gn1;
-        let gn2 = (noise3(P * 1300.0 + vec3<f32>(11.3, 2.7, 9.5)) - 0.5) * w_gn2;
-        let gn3 = (noise3(P * 620.0 + vec3<f32>(19.2, 5.1, 14.3)) - 0.5) * w_gn1;
-        let gn4 = (noise3(P * 1300.0 + vec3<f32>(6.8, 17.9, 4.2)) - 0.5) * w_gn2;
-
-        let gx_g = wall_x + gm1 * 0.40 + gm3 * 0.28 + gn1 * 0.42 + gn2 * 0.28;
-        let gy_g = wall_y + gm2 * 0.40 + gm4 * 0.28 + gn3 * 0.42 + gn4 * 0.28;
-        let grout_n_w = normalize(Ng + Tu * gx_g + Tv * gy_g);
-        N = normalize(mix(N, grout_n_w, grout_w));
-
-        // 清晰的细砂颗粒明暗（高频随距离淡出至均值 1.0，无摩尔纹）
-        grout_albedo_detail = mix(1.0, 1.0 + 0.045 * gm1 + 0.08 * gn1 + 0.055 * gn2, grout_w);
-
-        // 使用真实旋转切线基 (Tu, Tv) 计算砖唇凹槽遮挡阴影，阴影准确跟随球体角度与主光方向变化！
-        let l_u = dot(L1, Tu);
-        let l_v = dot(L1, Tv);
-        let occ_x = smoothstep(-0.18, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * relief.x;
-        let occ_y = smoothstep(-0.18, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * relief.y;
-        let occ = clamp(max(occ_x, occ_y) * (0.72 + 0.52 * g_depth), 0.0, 1.0) * w_wall;
-        lip_cast_shadow = mix(1.0, 1.0 - 0.24 * occ, grout_w);
-    }
-
-    // ------------------------------------------------------------------
-    // 非周期 3D 轻微使用痕迹（去掉假等值线，改用真实几何水滴与笔直微划痕）
-    // ------------------------------------------------------------------
-    let is_x_w = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
-    let is_y_w = !is_x_w && abs(Ng.y) >= abs(Ng.z);
-    let uv_w = select(select(p_obj.xy, p_obj.xz, is_y_w), p_obj.zy, is_x_w);
-
-    let wear_warp = noise3(P * 4.5 + vec3<f32>(1.7, 5.3, 9.1));
-    let wipe_field = noise3(P * 3.1 + vec3<f32>(wear_warp * 0.95, 3.2, -wear_warp * 0.72));
-    let wipe_film = smoothstep(0.42, 0.76, wipe_field) * mat.glaze_mask;
-
-    // 真实散点干涸水滴渍（清晰可见的独立小水滴溅点）
-    let view_aa_wear = smoothstep(0.12, 0.30, max(dot(Ng, V), 0.0));
-    let w_drop = (1.0 - smoothstep(0.35, 0.85, px_size * 22.0)) * view_aa_wear;
-    let ws_drop = clamp(
-        eval_water_drop(uv_w, 20.0, 0.38, vec2<f32>(3.1, 7.7)) +
-        eval_water_drop(uv_w, 38.0, 0.28, vec2<f32>(19.4, 2.3)),
-        0.0, 1.0
-    ) * w_drop * mat.glaze_mask;
-
-    // 笔直稀疏的细微清洗划痕（真实短线段，清晰可见）
-    let w_scr = (1.0 - smoothstep(0.28, 0.72, px_size * 16.0)) * view_aa_wear;
-    let micro_scratch = clamp(
-        eval_straight_scratch(uv_w, 12.0, 0.42, vec2<f32>(5.2, 13.9)) +
-        eval_straight_scratch(uv_w, 22.0, 0.30, vec2<f32>(29.1, 4.6)),
-        0.0, 1.0
-    ) * w_scr * mat.glaze_mask;
-
-    // 砖缝轻微受潮泛黄与色差
-    let grout_age_n = noise3(P * 3.9 + vec3<f32>(11.2, 4.7, 2.3));
-    let grout_tint = mix(vec3<f32>(1.0), vec3<f32>(0.85, 0.82, 0.76), smoothstep(0.38, 0.76, grout_age_n) * grout_w);
-
-    // 真实水垢水滴主要靠提高粗糙度在高光中显现，不再画深灰圆圈轮廓
-    let rough_used = clamp(mat.roughness + wipe_film * 0.22 + ws_drop * 0.38 + micro_scratch * 0.36, 0.04, 0.96);
-    let lime_tint = mix(vec3<f32>(1.0), vec3<f32>(0.985, 0.98, 0.965), ws_drop * 0.65);
-    let albedo_used = mat.albedo * grout_tint * lime_tint * (1.0 - wipe_film * 0.042 - micro_scratch * 0.028);
-    var surface = material_surface(params, Ng, albedo_used, rough_used, N, Tu);
-    surface.albedo *= grout_albedo_detail;
-    surface.ao = mix(1.0, 0.89, grout_w);
-    surface.specular_mask = 1.0 - grout_w;
-    surface.light_visibility = lip_cast_shadow;
-    return surface;
+    return evaluate_tile(TILE_CONFIG, input, params);
 }

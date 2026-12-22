@@ -1,0 +1,2 @@
+const SPHERE_RADIUS_M = 0.300;
+const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);

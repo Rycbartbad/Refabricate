@@ -23,9 +23,7 @@ fn box_face(ro: vec3<f32>, v: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>,
     let w = saturate(vec3<f32>(0.5) + margin / max(width, vec3<f32>(1e-8)));
     hit.coverage = w[(i + 1u) % 3u] * w[(i + 2u) % 3u];
 
-    var n = vec3<f32>(0.0);
-    n[i] = side;
-    hit.normal = n;
+    hit.normal = select(vec3f(0), vec3f(side), vec3u(0, 1, 2) == vec3u(i));
     hit.position = clamp(q / den, -extent, extent);
     let t = gap / den;
     hit.dx = t * (v * (dx[i] / v[i]) - dx);

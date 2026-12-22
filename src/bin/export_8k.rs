@@ -9,7 +9,7 @@ fn align_to(value: u32, alignment: u32) -> u32 {
 
 async fn gpu() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
         ..Default::default()
     });
 
@@ -22,7 +22,8 @@ async fn gpu() -> (wgpu::Device, wgpu::Queue) {
         .await
         .expect("Failed to find a GPU adapter");
 
-    println!("Using GPU: {}", adapter.get_info().name);
+    let info = adapter.get_info();
+    println!("Using GPU: {} ({:?})", info.name, info.backend);
 
     adapter
         .request_device(
@@ -240,7 +241,7 @@ mod tests {
             }
             let [x, y, z] = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0 - 0.5);
             if is_box {
-                let edge = (x.abs() - 0.234).max(y.abs() - 0.216).max(z.abs() - 0.162);
+                let edge = x.abs().max(y.abs()).max(z.abs()) - 0.300;
                 assert!(edge.abs() < 0.0021, "box surface error: {edge}");
             } else {
                 assert!(((x * x + y * y + z * z).sqrt() - 0.300).abs() < 0.0035);
@@ -269,6 +270,107 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Requires a GPU; renders all three floor cuts"]
+    fn floor_presets() {
+        let (device, queue) = pollster::block_on(gpu());
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let source = Scene::File("shaders/scenes/terrazzo_floor.wgsl".into())
+            .load(&mut Default::default())
+            .unwrap();
+        let size = 1024;
+        let u = Uniforms {
+            resolution: [size as f32; 2],
+            zoom: 0.55,
+            ..Default::default()
+        };
+        let mut images: Vec<Vec<u8>> = Vec::new();
+        for preset in 0..3 {
+            let pipeline =
+                MaterialPipeline::new(&device, &queue, format, &source, Some(preset), &u).unwrap();
+            let (buf, stride) = render(&device, &queue, &pipeline, format, size);
+            let pixels = buf.slice(..).get_mapped_range();
+            let start = (size as usize * 3 / 4) * stride;
+            let row = &pixels[start..start + size as usize * 4];
+            let red: Vec<_> = row.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+            assert!(red.iter().max().unwrap() - red.iter().min().unwrap() > 10);
+            for other in &images {
+                let changed = red
+                    .iter()
+                    .zip(other)
+                    .filter(|(a, b)| a.abs_diff(**b) > 4)
+                    .count();
+                assert!(
+                    changed > red.len() / 4,
+                    "indistinguishable floor preset {preset}"
+                );
+            }
+            images.push(red);
+            if let Some(out) = std::env::var_os("MATERIAL_PREVIEW_DIR") {
+                let dest = Path::new(&out).join(format!("floor-{preset}.ppm"));
+                write_ppm(dest.to_str().unwrap(), size, &pixels, stride);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a GPU; compares cached cuts against the 3D field"]
+    fn terrazzo_atlas_matches_volume() {
+        let (device, queue) = pollster::block_on(gpu());
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let source = Scene::Preview("shaders/materials/terrazzo/gray_white.wgsl".into())
+            .load(&mut Default::default())
+            .unwrap();
+        let source = source.replace(
+            "var s = evaluate_material(input, params);",
+            "
+            var s = evaluate_material(input, params);
+            if (channel == 4u && coverage >= 1.0) {
+                let direct = terrazzo_surface(input, params, terrazzo_config());
+                return vec4f(direct.albedo, direct.roughness);
+            }",
+        );
+        let mut u = Uniforms {
+            resolution: [SIZE as f32; 2],
+            quat: [0.0, 0.25881904, 0.0, 0.9659258],
+            ..Default::default()
+        };
+        let mut pipeline =
+            MaterialPipeline::new(&device, &queue, format, &source, None, &u).unwrap();
+        for (shape, scale) in [(0, 1.0), (1, 1.0), (1, 0.5)] {
+            u.material_scale = scale;
+            let mut draw = |channel: u32| {
+                u.preview_flags = shape | (channel << 16);
+                pipeline.update(&device, &queue, &u).unwrap();
+                let (buf, _) = render(&device, &queue, &pipeline, format, SIZE);
+                let data = buf.slice(..).get_mapped_range().to_vec();
+                buf.unmap();
+                data
+            };
+            let cached = draw(1);
+            let direct = draw(4);
+            // Different filtering footprints soften the smallest chips. Compare placement
+            // against a shifted control instead of requiring byte-identical edges.
+            let mut error = 0u64;
+            let mut shifted = 0u64;
+            let pixels = direct.as_chunks::<4>().0;
+            for ((a, b), control) in cached
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(pixels)
+                .zip(pixels.iter().skip(16))
+            {
+                if a[3] > 0 && b[3] > 0 && control[3] > 0 {
+                    error += u64::from(a[0].abs_diff(b[0]));
+                    shifted += u64::from(a[0].abs_diff(control[0]));
+                }
+            }
+            eprintln!("shape={shape} scale={scale} error={error} shifted={shifted}");
+            assert!(error * 2 < shifted);
+        }
+    }
+
+    #[test]
     #[ignore = "Requires a GPU; renders every material under three lights"]
     fn metric_previews() {
         let (device, queue) = pollster::block_on(gpu());
@@ -292,7 +394,7 @@ mod tests {
                     resolution: [SIZE as f32; 2],
                     ..Default::default()
                 };
-                let pipeline =
+                let mut pipeline =
                     MaterialPipeline::new(&device, &queue, format, &source, None, &u).unwrap();
                 for shape in 0..=1 {
                     if shape == 1 {
@@ -300,7 +402,7 @@ mod tests {
                     }
                     let mut draw = |rig: u32, channel: u32| {
                         u.preview_flags = shape | (rig << 8) | (channel << 16);
-                        pipeline.update(&queue, &u);
+                        pipeline.update(&device, &queue, &u).unwrap();
                         let (buf, stride) = render(&device, &queue, &pipeline, format, SIZE);
                         assert_eq!(stride, SIZE as usize * 4);
                         let bytes = buf.slice(..).get_mapped_range().to_vec();
