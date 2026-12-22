@@ -57,44 +57,55 @@
 
 ```text
 shaders/
-├── core/                         # 公共 WGSL 核心库（noise.wgsl、pbr.wgsl）
-├── library/                      # 可独立接入网格的材质模块，与 materials/ 同名
-├── materials/                    # 按品类组织的材质预览入口
-│   ├── terrazzo/                 # 水磨石与石子水泥骨料
-│   ├── tile/                     # 釉面与哑光瓷砖
-│   ├── fabric/                   # 针织与织物面料
-│   ├── wood/                     # 漆面与实木材质
-│   └── metal/                    # 漆面与涂装金属
-├── geometry/                     # 程序化几何与建筑构件场景
-├── scenes/                       # 统一预览场景
-└── main.wgsl                     # 默认入口
+├── core/
+│   ├── noise.wgsl
+│   ├── pbr.wgsl
+│   ├── triplanar.wgsl
+│   ├── material.wgsl
+│   ├── transforms.wgsl
+│   └── bake.wgsl
+├── lighting/
+│   └── studio.wgsl
+├── materials/
+│   ├── fabric/
+│   ├── metal/
+│   ├── wood/
+│   ├── tile/
+│   └── terrazzo/
+├── geometry/
+│   ├── sphere.wgsl
+│   ├── box.wgsl
+│   └── floor.wgsl
+└── scenes/
+    ├── preview.wgsl
+    └── terrazzo_floor.wgsl
 ```
 
 ## 快速开始
 
 ```powershell
-# 运行默认材质球 (shaders/main.wgsl)
+# 运行默认材质球 (shaders/scenes/preview.wgsl)
 cargo run
 
 # 运行水磨石地面建模场景
-cargo run -- shaders/geometry/terrazzo_floor.wgsl
+cargo run -- shaders/scenes/terrazzo_floor.wgsl
 
 # 运行通用预览场景
-cargo run -- shaders/scenes/preview_scene.wgsl
+cargo run -- shaders/scenes/preview.wgsl
 
 # 运行指定材质
-cargo run -- shaders/materials/terrazzo/white_color.wgsl
+cargo run -- --material shaders/materials/terrazzo/white_color.wgsl
 
 # 导出长方体预览：尺寸、时间、几何体、纹理密度（后两项默认 sphere 1）
-cargo run --bin export_8k -- shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1.5
+cargo run --bin export_8k -- --material shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1.5
 ```
 
 ## 接入自定义几何体
 
-原生预览仍运行 `shaders/materials/` 下的入口。使用自己的网格、相机和光照时，改为引入对应的 `shaders/library/` 模块。每个 WGSL 模块选择一种材质；多个材质使用不同管线。完整顶点和片元示例见 [examples/mesh.wgsl](examples/mesh.wgsl)。
+只有 `scenes/` 下的文件是可直接运行的场景。`scenes/preview.wgsl` 中的 `// #material` 指定默认材质，`--material` 可替换它。自定义网格每条管线引入一个 `materials/` 模块，再接入 [examples/mesh.wgsl](examples/mesh.wgsl) 或自己的着色器。
 
 ```wgsl
-// #include "library/terrazzo/white_color.wgsl"
+// #include "materials/terrazzo/white_color.wgsl"
 
 fn sample_surface(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> MaterialSurface {
     let input = material_input(p, n, eye - p, light);
@@ -110,20 +121,6 @@ fn sample_surface(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) 
 
 三款水磨石直接求值。其余五款需先使用全屏三角形运行 `fs_bake`（位置 0 传入 UV，向上为正），输出三张 `rgba8unorm` 贴图并生成 Mipmap。网格绘制时在组 0 的绑定 1、3、4 依次绑定这三张纹理，绑定 2 使用重复寻址的过滤采样器。可参考 [原生烘焙实现](src/lib.rs)。项目的 `// #include` 需要先由预处理器展开。
 
-## 交互与快捷键
-
-- **鼠标左键拖动**：四元数 1:1 跟手旋转（无万向锁）
-- **鼠标滚轮**：缩放视角（转速随缩放距离自适应）
-- **`G`**：在默认入口和材质预览中切换球体与长方体
-- **`+` / `-`**：增加或降低材质纹理密度，`R` 恢复默认密度
-- **`1` / `2` / `3`**：仅在水磨石材质和场景中切换灰底白石、白底彩石、白底黑石预设
-- **`Space`**：暂停或恢复时间 (`u.time`)
-- **`R`**：重置视角、缩放、时间与帧数
-- **`F5`**：重新加载当前预设（保存入口文件或其引用的文件也会自动重载）
-- **`Esc`**：退出程序
-
-带有 `// @static-preview` 的入口仅在交互、窗口变化或文件更新时重绘。制作时间动画时请移除此标记。支持预设的场景通过 `override PRESET: i32 = 0;` 声明默认值。
-
 ## 内置 Uniforms
 
 ```wgsl
@@ -135,7 +132,7 @@ struct Uniforms {
     frame: u32,            // 帧计数器
     zoom: f32,             // 滚轮缩放系数 (0.45 ~ 3.0)
     geometry: u32,         // 材质预览：0 球体，1 长方体
-    material_scale: f32,   // 纹理密度，旧宿主填 0 时按 1 处理
+    material_scale: f32,   // 正数纹理密度，默认 1
     quat: vec4<f32>,       // 单位四元数姿态 (x, y, z, w)
 };
 ```

@@ -1,3 +1,10 @@
+const MODEL_STONE = 0u;
+const MODEL_FABRIC = 1u;
+const MODEL_PAINT = 2u;
+const MODEL_GLAZE = 3u;
+const MODEL_MATTE = 4u;
+const MODEL_LACQUER = 5u;
+
 // #include "core/triplanar.wgsl"
 
 // All directions and position derivatives are in the same object space.

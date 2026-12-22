@@ -1,4 +1,4 @@
-use shader_playground::{MaterialPipeline, Uniforms, wgsl_include};
+use shader_playground::{MaterialPipeline, Uniforms, wgsl_include::Scene};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -8,14 +8,15 @@ fn align_to(value: u32, alignment: u32) -> u32 {
 }
 
 async fn export(
-    shader_path: &str,
+    scene: Scene,
     out_path: &str,
     size: u32,
     time: f32,
     geometry: u32,
     material_scale: f32,
 ) {
-    let wgsl = wgsl_include::load_wgsl_with_includes(Path::new(shader_path))
+    let wgsl = scene
+        .load(&mut Default::default())
         .expect("Failed to load WGSL file with includes");
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -158,30 +159,24 @@ async fn export(
 }
 
 fn main() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
-    let shader = args
-        .get(1)
-        .map(|s| s.as_str())
-        .unwrap_or("shaders/main.wgsl");
-    let out = args
-        .get(2)
-        .map(|s| s.as_str())
-        .unwrap_or("preview/export.ppm");
-    let size: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8192);
-    let time: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let geometry = match args.get(5).map(String::as_str).unwrap_or("sphere") {
+    let mut args = std::env::args().skip(1);
+    let scene = Scene::parse(&mut args)?;
+    let out = args.next().unwrap_or_else(|| "preview/export.ppm".into());
+    let size: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8192);
+    let time: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let geometry = match args.next().as_deref().unwrap_or("sphere") {
         "sphere" => 0,
         "box" => 1,
         _ => return Err("Expected sphere or box".into()),
     };
     let scale = args
-        .get(6)
-        .map(String::as_str)
+        .next()
+        .as_deref()
         .unwrap_or("1")
         .parse::<f32>()
         .ok()
         .filter(|n| n.is_finite() && *n > 0.0)
         .ok_or("Material scale must be positive and finite")?;
-    pollster::block_on(export(shader, out, size, time, geometry, scale));
+    pollster::block_on(export(scene, &out, size, time, geometry, scale));
     Ok(())
 }

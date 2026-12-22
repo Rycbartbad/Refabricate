@@ -1,14 +1,11 @@
-// core/terrazzo_2d.wgsl — 统一 2D 无缝平铺水磨石烘焙、采样（含正确三平面法线）与双层 PBR 核心
+// materials/terrazzo/_bake.wgsl — 统一 2D 无缝平铺水磨石烘焙、采样
 // 特性：
 //   - 三层级配 2D 无缝凸多边形碎石（质心排斥 + 环形幂平面隔离：零凹角啃切、零拼图感、零平铺接缝）
 //   - 局部石子坐标定向大理石细脉、花岗斑晶、半透石英纵深、按岩种分级粗糙度与逐粒微倾角
 //   - 预设定制棱角细砂、锐缘立体凹碗气孔、极稀疏无缝底浆发丝裂纹
 //   - 100% 可无缝平铺的微弱行星弧痕与稀疏砂粒划痕（无黑条纹、无 UV 接缝）
-//   - 修复 Triplanar 切线空间法线与各向异性切线映射；支持金属度 + 垂直各向异性 + 固化剂 Clearcoat
 
 // #include "core/noise.wgsl"
-// #include "core/pbr.wgsl"
-
 // #include "core/bake.wgsl"
 
 struct ChipHit2D {
@@ -46,15 +43,6 @@ struct TerrazzoMat2D {
     metallic: f32,
     normal_ts: vec3<f32>,
     scratch_dir: vec2<f32>,
-    scratch_mask: f32,
-    chip_mask: f32,
-};
-
-struct TerrazzoTriplanarSample {
-    albedo: vec3<f32>,
-    roughness: f32,
-    normal_obj: vec3<f32>,
-    scratch_dir_obj: vec3<f32>,
     scratch_mask: f32,
     chip_mask: f32,
 };
@@ -524,7 +512,7 @@ fn stone_material_2d(
     return StoneMat2D(stone, clamp(rough, 0.18, 0.48));
 }
 
-// 统一 2048×2048 MRT 水磨石烘焙（floor 传 bake_dirt = 0.0 以在世界空间做连续无重复脏污；preview_scene 传 >0）
+// 统一 2048×2048 MRT 水磨石烘焙
 fn bake_terrazzo_2d(uv: vec2<f32>, preset_id: i32, enable_tile_dirt: bool) -> BakeOutput {
     let aa_uv: f32 = 1.15 / 2048.0;
 
@@ -769,7 +757,7 @@ fn bake_terrazzo_2d(uv: vec2<f32>, preset_id: i32, enable_tile_dirt: bool) -> Ba
         n_xy -= (vec2<f32>(gx1, gy1) * 0.095 + vec2<f32>(gx2, gy2) * 0.048) * exposed_binder;
     }
 
-    // 9. 可选块内脏污（preview_scene 开启；terrazzo_floor 关闭以在世界空间连续计算，零冗余开销）
+    // 9. 可选块内脏污
     if (enable_tile_dirt) {
         let g_warp = vec2<f32>(
             tile_fbm(uv + vec2<f32>(0.17, 0.41), 2.0) - 0.47,
@@ -824,120 +812,4 @@ fn sample_terrazzo_baked_2d(
     let s_dir_raw = ad.xy * 2.0 - 1.0;
     let s_dir = s_dir_raw / max(length(s_dir_raw), 0.0001);
     return TerrazzoMat2D(ar.rgb, ar.a, 0.0, n_ts, s_dir, ad.b, ad.a);
-}
-
-// 修复版三平面采样：把三个投影平面的切线法线与磨痕切线正确转换到物体空间后再加权混合
-fn sample_terrazzo_triplanar(
-    albedo_tex: texture_2d<f32>,
-    normal_tex: texture_2d<f32>,
-    aniso_tex: texture_2d<f32>,
-    samp: sampler,
-    p: vec3<f32>,
-    n_obj: vec3<f32>,
-    dpx: vec3<f32>,
-    dpy: vec3<f32>
-) -> TerrazzoTriplanarSample {
-    let w = pow(abs(n_obj), vec3<f32>(6.0));
-    let weights = w / (w.x + w.y + w.z);
-
-    // 三个正交投影平面采样
-    let ar_x = textureSampleGrad(albedo_tex, samp, p.zy, dpx.zy, dpy.zy);
-    let ar_y = textureSampleGrad(albedo_tex, samp, p.xz, dpx.xz, dpy.xz);
-    let ar_z = textureSampleGrad(albedo_tex, samp, p.xy, dpx.xy, dpy.xy);
-    let ar = ar_x * weights.x + ar_y * weights.y + ar_z * weights.z;
-
-    let nh_x = textureSampleGrad(normal_tex, samp, p.zy, dpx.zy, dpy.zy).xyz * 2.0 - 1.0;
-    let nh_y = textureSampleGrad(normal_tex, samp, p.xz, dpx.xz, dpy.xz).xyz * 2.0 - 1.0;
-    let nh_z = textureSampleGrad(normal_tex, samp, p.xy, dpx.xy, dpy.xy).xyz * 2.0 - 1.0;
-
-    // UDN 物体空间切线法线展开（正负六面方向均一致，且不衰减凹凸强度）
-    let nx_obj = vec3<f32>(n_obj.x, n_obj.y + nh_x.y, n_obj.z + nh_x.x);
-    let ny_obj = vec3<f32>(n_obj.x + nh_y.x, n_obj.y, n_obj.z + nh_y.y);
-    let nz_obj = vec3<f32>(n_obj.x + nh_z.x, n_obj.y + nh_z.y, n_obj.z);
-    let normal_obj = normalize(nx_obj * weights.x + ny_obj * weights.y + nz_obj * weights.z);
-
-    let ad_x = textureSampleGrad(aniso_tex, samp, p.zy, dpx.zy, dpy.zy);
-    let ad_y = textureSampleGrad(aniso_tex, samp, p.xz, dpx.xz, dpy.xz);
-    let ad_z = textureSampleGrad(aniso_tex, samp, p.xy, dpx.xy, dpy.xy);
-    let sx = ad_x.xy * 2.0 - 1.0;
-    let sy = ad_y.xy * 2.0 - 1.0;
-    let sz = ad_z.xy * 2.0 - 1.0;
-
-    // 将三平面的 2D 划痕方向映射到对应物体空间切平面再混合
-    let tx_obj = vec3<f32>(0.0, sx.y, sx.x);
-    let ty_obj = vec3<f32>(sy.x, 0.0, sy.y);
-    let tz_obj = vec3<f32>(sz.x, sz.y, 0.0);
-    let t_blend = tx_obj * weights.x + ty_obj * weights.y + tz_obj * weights.z;
-    let fallback_t = cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal_obj.y) > 0.9), normal_obj);
-    let t_proj = t_blend - normal_obj * dot(t_blend, normal_obj);
-    let scratch_dir_obj = normalize(select(fallback_t, t_proj, length(t_proj) > 0.001));
-
-    let scratch_mask = ad_x.b * weights.x + ad_y.b * weights.y + ad_z.b * weights.z;
-    let chip_mask = ad_x.a * weights.x + ad_y.a * weights.y + ad_z.a * weights.z;
-
-    return TerrazzoTriplanarSample(ar.rgb, ar.a, normal_obj, scratch_dir_obj, scratch_mask, chip_mask);
-}
-
-// 统一直接光各向异性 PBR（支持金属度 + 正确垂直划痕展宽 ab > at + 固化剂 Clearcoat）
-fn eval_terrazzo_pbr_2d(
-    N: vec3<f32>,
-    T: vec3<f32>,
-    B: vec3<f32>,
-    V: vec3<f32>,
-    L_dir: vec3<f32>,
-    L_col: vec3<f32>,
-    albedo: vec3<f32>,
-    rough: f32,
-    metallic: f32,
-    aniso: f32,
-    clearcoat: f32,
-    cc_rough: f32
-) -> vec3<f32> {
-    let L = normalize(L_dir);
-    let H = normalize(L + V);
-    let NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) { return vec3<f32>(0.0); }
-    let NdotV = max(dot(N, V), 0.001);
-    let NdotH = max(dot(N, H), 0.0);
-    let HdotV = max(dot(H, V), 0.0);
-    let TdotH = dot(T, H);
-    let BdotH = dot(B, H);
-
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-    let F = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - HdotV, 5.0);
-
-    // 沿 T 的划痕使高光沿 B 展宽 => ab > at
-    let a = max(rough * rough, 0.018);
-    let aspect_aniso = sqrt(1.0 - clamp(aniso, 0.0, 0.80) * 0.80);
-    let at = max(a * aspect_aniso, 0.018);
-    let ab = max(a / aspect_aniso, 0.018);
-
-    let term_t = TdotH / at;
-    let term_b = BdotH / ab;
-    let denom = term_t * term_t + term_b * term_b + NdotH * NdotH;
-    let D = 1.0 / max(3.1415926 * at * ab * denom * denom, 0.0001);
-
-    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
-    let g_l = NdotL / (NdotL * (1.0 - k) + k);
-    let g_v = NdotV / (NdotV * (1.0 - k) + k);
-    let vis = (g_l * g_v) / max(4.0 * NdotL * NdotV, 0.001);
-
-    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
-    let base_brdf = kD * albedo / 3.1415926 + D * F * vis;
-
-    var cc_spec: f32 = 0.0;
-    var cc_att: f32 = 1.0;
-    let eff_cc = clearcoat * (1.0 - metallic);
-    if (eff_cc > 0.001) {
-        let a_c = max(cc_rough * cc_rough, 0.015);
-        let a_c2 = a_c * a_c;
-        let d_c_den = NdotH * NdotH * (a_c2 - 1.0) + 1.0;
-        let D_c = a_c2 / max(3.1415926 * d_c_den * d_c_den, 0.0001);
-        let F_c = 0.04 + 0.96 * pow(1.0 - HdotV, 5.0);
-        let vis_c = 0.25 / max(HdotV * HdotV, 0.12);
-        cc_spec = eff_cc * D_c * F_c * vis_c * 0.55;
-        cc_att = 1.0 - eff_cc * F_c;
-    }
-
-    return (base_brdf * cc_att + vec3<f32>(cc_spec)) * L_col * NdotL;
 }

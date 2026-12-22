@@ -8,7 +8,10 @@ use std::time::Instant;
 
 use notify::{EventKind, RecursiveMode, Watcher};
 use renderer::Renderer;
-use shader_playground::{Uniforms, wgsl_include};
+use shader_playground::{
+    Uniforms,
+    wgsl_include::{PREVIEW, Scene},
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -43,7 +46,7 @@ fn preset_file(path: &Path, preset: i32) -> Option<PathBuf> {
     let dir = Path::new("shaders/materials/terrazzo");
     let current = path.canonicalize().ok()?;
     let matches = |p: PathBuf| p.canonicalize().as_ref().ok() == Some(&current);
-    if matches("shaders/main.wgsl".into()) || files.iter().any(|f| matches(dir.join(f))) {
+    if matches(PREVIEW.into()) || files.iter().any(|f| matches(dir.join(f))) {
         Some(dir.join(files.get(preset as usize)?))
     } else {
         None
@@ -51,7 +54,7 @@ fn preset_file(path: &Path, preset: i32) -> Option<PathBuf> {
 }
 
 struct App {
-    shader_path: PathBuf,
+    scene: Scene,
     reload_flag: Arc<AtomicBool>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -68,11 +71,11 @@ struct App {
 }
 
 impl App {
-    fn new(shader_path: PathBuf) -> Self {
+    fn new(scene: Scene) -> Self {
         let reload_flag = Arc::new(AtomicBool::new(false));
 
         Self {
-            shader_path,
+            scene,
             reload_flag,
             window: None,
             renderer: None,
@@ -115,27 +118,27 @@ impl App {
         Ok(())
     }
 
-    fn load(&mut self, path: PathBuf, preset: Option<i32>) {
+    fn load(&mut self, scene: Scene, preset: Option<i32>) {
         let mut paths = HashSet::new();
-        let result = wgsl_include::load_tracked(&path, &mut paths).and_then(|source| {
+        let result = scene.load(&mut paths).and_then(|source| {
             self.renderer
                 .as_mut()
                 .unwrap()
                 .reload(&source, preset, &self.uniforms)
         });
         if let Err(err) = result {
-            eprintln!("[Shader Error] {path:?}: {err}");
-            if self.shader_path != path {
+            eprintln!("[Shader Error] {scene:?}: {err}");
+            if self.scene != scene {
                 return;
             }
         } else {
             self.window
                 .as_ref()
                 .unwrap()
-                .set_title(&format!("wgpu Shader Playground - {}", path.display()));
-            self.shader_path = path;
+                .set_title(&format!("wgpu Shader Playground - {}", scene.display()));
+            self.scene = scene;
             self.preset = preset;
-            println!("[Reload] {:?} preset={preset:?}", self.shader_path);
+            println!("[Reload] {:?} preset={preset:?}", self.scene);
         }
         if let Err(err) = self.watch(paths) {
             eprintln!("[Watcher] {err}");
@@ -144,7 +147,7 @@ impl App {
     }
 
     fn try_reload_shader(&mut self) {
-        self.load(self.shader_path.clone(), self.preset);
+        self.load(self.scene.clone(), self.preset);
     }
 
     fn switch_preset(&mut self, preset: i32) {
@@ -154,9 +157,12 @@ impl App {
             .and_then(|r| r.material.as_ref())
             .is_some_and(|m| m.has_presets)
         {
-            self.load(self.shader_path.clone(), Some(preset));
-        } else if let Some(path) = preset_file(&self.shader_path, preset) {
-            self.load(path, None);
+            self.load(self.scene.clone(), Some(preset));
+        } else {
+            let (Scene::File(path) | Scene::Preview(path)) = &self.scene;
+            if let Some(path) = preset_file(path, preset) {
+                self.load(Scene::Preview(path), None);
+            }
         }
     }
 }
@@ -167,7 +173,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let title = format!("wgpu Shader Playground - {}", self.shader_path.display());
+        let title = format!("wgpu Shader Playground - {}", self.scene.display());
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
@@ -359,21 +365,18 @@ impl ApplicationHandler for App {
 fn main() {
     env_logger::init();
 
-    let shader_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("shaders/main.wgsl"));
+    let scene = Scene::parse(&mut std::env::args().skip(1)).expect("Invalid scene");
 
     let event_loop = EventLoop::new().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = App::new(shader_path);
+    let mut app = App::new(scene);
     event_loop.run_app(&mut app).expect("Event loop error");
 }
 
 #[test]
 fn preset_keys_only_switch_terrazzo_files() {
-    let second = preset_file(Path::new("shaders/main.wgsl"), 1).unwrap();
+    let second = preset_file(Path::new(PREVIEW), 1).unwrap();
     assert_eq!(
         second,
         Path::new("shaders/materials/terrazzo/white_color.wgsl")

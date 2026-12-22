@@ -57,62 +57,58 @@ Featured selection (full catalog & real-time WebGPU 3D preview available in the 
 
 ```text
 shaders/
-├── core/                         # Shared WGSL core library (noise.wgsl, pbr.wgsl)
-├── library/                      # Geometry-independent modules matching materials/
-├── materials/                    # Preview entry points by category
-│   ├── terrazzo/                 # Terrazzo stone & cement aggregates
-│   ├── tile/                     # Ceramic & unglazed tiles
-│   ├── fabric/                   # Knit & woven textiles
-│   ├── wood/                     # Lacquered & finished wood
-│   └── metal/                    # Painted & coated metals
-├── geometry/                     # Procedural geometry scenes
-├── scenes/                       # Unified preview scenes
-└── main.wgsl                     # Default entry shader
+├── core/
+│   ├── noise.wgsl
+│   ├── pbr.wgsl
+│   ├── triplanar.wgsl
+│   ├── material.wgsl
+│   ├── transforms.wgsl
+│   └── bake.wgsl
+├── lighting/
+│   └── studio.wgsl
+├── materials/
+│   ├── fabric/
+│   ├── metal/
+│   ├── wood/
+│   ├── tile/
+│   └── terrazzo/
+├── geometry/
+│   ├── sphere.wgsl
+│   ├── box.wgsl
+│   └── floor.wgsl
+└── scenes/
+    ├── preview.wgsl
+    └── terrazzo_floor.wgsl
 ```
 
 ## Quick Start
 
 ```powershell
-# Run default material sphere (shaders/main.wgsl)
+# Run default material sphere (shaders/scenes/preview.wgsl)
 cargo run
 
 # Run terrazzo floor scene
-cargo run -- shaders/geometry/terrazzo_floor.wgsl
+cargo run -- shaders/scenes/terrazzo_floor.wgsl
 
 # Run unified preview scene
-cargo run -- shaders/scenes/preview_scene.wgsl
+cargo run -- shaders/scenes/preview.wgsl
 
 # Run a specific material
-cargo run -- shaders/materials/terrazzo/white_color.wgsl
+cargo run -- --material shaders/materials/terrazzo/white_color.wgsl
 
 # Export a box: size, time, geometry and texture density (defaults: sphere 1)
-cargo run --bin export_8k -- shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1.5
+cargo run --bin export_8k -- --material shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1.5
 ```
 
 ## Custom geometry
 
-Use `shaders/materials/` for the viewer. For a mesh, expand one matching `shaders/library/` module per pipeline and append [examples/mesh.wgsl](examples/mesh.wgsl) or your own shaders. The example accepts clip position, object position and normal. The host must expand `// #include` before compilation.
+Only files in `scenes/` are runnable scenes. `// #material` in `scenes/preview.wgsl` selects the default material; `--material` replaces it. For custom meshes, expand one `materials/` module per pipeline and append [examples/mesh.wgsl](examples/mesh.wgsl) or your own shaders. Expand `// #include` before compilation.
 
 Call `material_input(position, normal, eye - position, light_direction)` in uniform fragment control flow to compute gradients. All quantities are in object space; do not normalize positions. Alternatively construct `MaterialInput` with explicit gradients. `evaluate_material(input, default_material_params())` returns linear unlit surface data. Transform normals by the inverse transpose for nonuniform scales, re-orthogonalize tangents and apply lighting and tone mapping separately.
 
 [MaterialParams](shaders/core/material.wgsl) defaults to positive `scale=1`, zero `offset`, white linear `tint`, `roughness_bias=0` and `normal_strength=1`. The mapping is `position * scale + offset`; higher scale increases density.
 
 The three terrazzo modules need no textures. For the other five, first run `fs_bake` with a fullscreen triangle passing upward-positive UV at location 0. Generate mipmaps for its three `rgba8unorm` outputs. Bind those textures at group 0 bindings 1, 3 and 4 respectively, with a filtering repeat sampler at binding 2. See [native baking](src/lib.rs).
-
-## Controls
-
-- **`G`**: Toggle sphere and box in the default and material previews
-- **`+` / `-`**: Increase or decrease material density; `R` resets density
-
-- **Left drag**: 1:1 quaternion orbit rotation (no gimbal lock)
-- **Scroll wheel**: Zoom camera with distance-adaptive rotation speed
-- **`1` / `2` / `3`**: Switch presets in terrazzo materials and scenes only (gray-white / white-color / white-black)
-- **`Space`**: Pause or resume `u.time`
-- **`R`**: Reset view, zoom, time, and frame counter
-- **`F5`**: Reload the active preset (saving the entry file or any included file also triggers a reload)
-- **`Esc`**: Exit
-
-Entries marked `// @static-preview` redraw on input, window changes and file updates. Remove the marker for time-based animation. Scenes with selectable presets declare their default with `override PRESET: i32 = 0;`.
 
 ## Built-in Uniforms
 
@@ -125,7 +121,7 @@ struct Uniforms {
     frame: u32,            // Frame counter
     zoom: f32,             // Camera zoom (0.45 ~ 3.0)
     geometry: u32,         // Material previews: 0 sphere, 1 box
-    material_scale: f32,   // Texture density; zero defaults to 1 for older hosts
+    material_scale: f32,   // Positive texture density (default 1)
     quat: vec4<f32>,       // Unit quaternion orientation (x, y, z, w)
 };
 ```

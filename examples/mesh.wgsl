@@ -1,4 +1,4 @@
-// Append to one expanded shaders/library module. No studio uniforms required.
+// Append to one expanded shaders/materials module. No studio uniforms required.
 struct MeshVertex {
     @builtin(position) clip: vec4<f32>,
     @location(0) position: vec3<f32>,

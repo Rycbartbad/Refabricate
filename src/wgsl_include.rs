@@ -2,21 +2,53 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const PREVIEW: &str = "shaders/scenes/preview.wgsl";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scene {
+    File(PathBuf),
+    Preview(PathBuf),
+}
+
+impl Scene {
+    pub fn parse(args: &mut impl Iterator<Item = String>) -> Result<Self, String> {
+        match args.next().as_deref() {
+            None => Ok(Self::File(PREVIEW.into())),
+            Some("--material") => args
+                .next()
+                .map(|s| Self::Preview(s.into()))
+                .ok_or_else(|| "Expected a material path after --material".into()),
+            Some(path) => Ok(Self::File(path.into())),
+        }
+    }
+
+    pub fn display(&self) -> std::path::Display<'_> {
+        match self {
+            Self::File(p) | Self::Preview(p) => p.display(),
+        }
+    }
+
+    pub fn load(&self, dependencies: &mut HashSet<PathBuf>) -> Result<String, String> {
+        dependencies.clear();
+        let (path, material) = match self {
+            Self::File(path) => (path.as_path(), None),
+            Self::Preview(material) => (Path::new(PREVIEW), Some(material.as_path())),
+        };
+        expand_file(path, dependencies, &mut Vec::new(), material)
+    }
+}
+
 /// 读取并递归展开 WGSL 文件中的 `// #include "relative/path.wgsl"` 指令。
 /// 自动去重（等价于 `#pragma once`），支持相对于当前文件目录或 `shaders/` 目录解析。
 pub fn load_wgsl_with_includes(path: &Path) -> Result<String, String> {
-    expand_file(path, &mut HashSet::new(), &mut Vec::new())
-}
-
-pub fn load_tracked(path: &Path, dependencies: &mut HashSet<PathBuf>) -> Result<String, String> {
-    dependencies.clear();
-    expand_file(path, dependencies, &mut Vec::new())
+    expand_file(path, &mut HashSet::new(), &mut Vec::new(), None)
 }
 
 fn expand_file(
     path: &Path,
     visited: &mut HashSet<PathBuf>,
     stack: &mut Vec<PathBuf>,
+    material: Option<&Path>,
 ) -> Result<String, String> {
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| {
         // A file can disappear briefly during an editor's atomic save.
@@ -49,14 +81,16 @@ fn expand_file(
 
     let mut out = String::with_capacity(source.len());
     for line in source.lines() {
-        if let Some(inc_rel) = parse_include_line(line) {
+        let slot = parse_directive(line, "#material");
+        if let Some(inc_rel) = slot.or_else(|| parse_directive(line, "#include")) {
             let candidate = base_dir.join(inc_rel);
             let resolved = if candidate.is_file() {
                 candidate
             } else {
                 Path::new("shaders").join(inc_rel)
             };
-            let expanded = expand_file(&resolved, visited, stack)?;
+            let target = slot.and(material).unwrap_or(&resolved);
+            let expanded = expand_file(target, visited, stack, None)?;
             if !expanded.is_empty() {
                 out.push_str(&format!("// --- begin include: {inc_rel} ---\n"));
                 out.push_str(&expanded);
@@ -75,12 +109,12 @@ fn expand_file(
     Ok(out)
 }
 
-fn parse_include_line(line: &str) -> Option<&str> {
+fn parse_directive<'a>(line: &'a str, directive: &str) -> Option<&'a str> {
     let rest = line
         .trim()
         .strip_prefix("//")?
         .trim_start()
-        .strip_prefix("#include")?;
+        .strip_prefix(directive)?;
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
@@ -102,7 +136,7 @@ fn handles_relative_includes_duplicates_and_cycles() {
     .unwrap();
     fs::write(&child, "const VALUE = 1;").unwrap();
     let mut files = HashSet::new();
-    let source = load_tracked(&root, &mut files).unwrap();
+    let source = Scene::File(root.clone()).load(&mut files).unwrap();
     assert_eq!(source.matches("const VALUE").count(), 1);
     assert_eq!(files.len(), 2);
     fs::write(&child, "// #include \"root.wgsl\"").unwrap();

@@ -49,7 +49,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
 // ==========================================
 override PRESET: i32 = 0;
 
-// #include "core/terrazzo_2d.wgsl"
+// #include "materials/terrazzo/_bake.wgsl"
+// #include "geometry/floor.wgsl"
+// #include "lighting/studio.wgsl"
 
 @fragment
 fn fs_bake(in: VertexOutput) -> BakeOutput {
@@ -61,25 +63,6 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
 // ==========================================
 const FLOOR_BAY_SIZE: f32 = 1.25;     // 分格尺寸（米）
 const BRASS_HALF_WIDTH: f32 = 0.0018; // 真实建筑黄铜分隔条半宽（总宽 3.6mm）
-
-fn env_color(rd: vec3<f32>, rough: f32) -> vec3<f32> {
-    let y = clamp(rd.y, 0.0, 1.0);
-    let horizon = vec3<f32>(0.25, 0.245, 0.235);
-    let zenith  = vec3<f32>(0.11, 0.115, 0.125);
-    let ground  = vec3<f32>(0.14, 0.135, 0.13);
-    var col = select(
-        mix(ground, horizon, clamp(rd.y * 2.0 + 1.0, 0.0, 1.0)),
-        mix(horizon, zenith, pow(y, 0.65)),
-        rd.y >= 0.0
-    );
-    let s1 = normalize(vec3<f32>(0.58, 0.70, 0.42));
-    let s2 = normalize(vec3<f32>(-0.78, 0.45, 0.28));
-    let p1 = max(2.0, 26.0 * pow(1.0 - rough, 2.2));
-    let p2 = max(2.0, 16.0 * pow(1.0 - rough, 2.0));
-    col += vec3<f32>(1.35, 1.24, 1.10) * pow(max(dot(rd, s1), 0.0), p1);
-    col += vec3<f32>(0.48, 0.56, 0.66) * pow(max(dot(rd, s2), 0.0), p2);
-    return col;
-}
 
 // ==========================================
 // 3. 建筑水磨石地面着色（黄铜分格条做旧氧化 + 十字接缝 + 世界空间包浆与踩踏反差）
@@ -102,22 +85,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let cv = cross(cu, cw);
     let rd = normalize(uv.x * cu + uv.y * cv + 1.8 * cw);
 
-    var t: f32 = 1e6;
-    var hit_floor = false;
-    if (rd.y < -0.0005) {
-        let t_floor = -ro.y / rd.y;
-        if (t_floor > 0.0 && t_floor < 40.0) {
-            t = t_floor;
-            hit_floor = true;
-        }
-    }
+    let t = floor_distance(ro, rd);
+    let hit_floor = t > 0.0;
 
     // 在 uniform control flow 中提前求位置偏导数，供硬件 Mipmap 使用
-    let pos = ro + rd * min(t, 40.0);
+    let pos = ro + rd * select(40.0, t, hit_floor);
     let dpx = dpdx(pos);
     let dpy = dpdy(pos);
 
-    var col = env_color(rd, 0.0);
+    var col = floor_env_color(rd, 0.0);
 
     if (hit_floor) {
         let N_geo = vec3<f32>(0.0, 1.0, 0.0);
@@ -325,14 +301,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let f_cc_ibl = 0.04 + (max(1.0 - cc_rough, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
         let cc_energy = 1.0 - clearcoat * f_cc_ibl;
 
-        let env_spec = env_color(R, mat.roughness) * f_ibl * (1.0 - mat.roughness * 0.52) * 1.10;
-        let cc_ibl = env_color(R, cc_rough) * f_cc_ibl * clearcoat * (1.0 - cc_rough * 0.45) * 0.90;
-        let ambient = mat.albedo * (vec3<f32>(1.0) - f_ibl) * (1.0 - mat.metallic) * env_color(N_p, 1.0) * 0.50;
+        let env_spec = floor_env_color(R, mat.roughness) * f_ibl * (1.0 - mat.roughness * 0.52) * 1.10;
+        let cc_ibl = floor_env_color(R, cc_rough) * f_cc_ibl * clearcoat * (1.0 - cc_rough * 0.45) * 0.90;
+        let ambient = mat.albedo * (vec3<f32>(1.0) - f_ibl) * (1.0 - mat.metallic) * floor_env_color(N_p, 1.0) * 0.50;
 
         col = direct + ((ambient + env_spec) * cc_energy + cc_ibl) * ao;
 
         let fog = 1.0 - exp(-0.0038 * t * t);
-        col = mix(col, env_color(rd, 0.0), fog);
+        col = mix(col, floor_env_color(rd, 0.0), fog);
     }
 
     return vec4<f32>(aces_tonemap(col), 1.0);

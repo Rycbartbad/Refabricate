@@ -515,14 +515,33 @@ mod tests {
         {
             for entry in category.path().read_dir().unwrap() {
                 let entry = entry.unwrap().path();
-                if entry.extension().is_none_or(|e| e != "wgsl") {
+                if entry.extension().is_none_or(|e| e != "wgsl")
+                    || entry
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with('_')
+                {
                     continue;
                 }
-                let lib = Path::new("shaders/library").join(entry.strip_prefix(root).unwrap());
-                let mut source = wgsl_include::load_wgsl_with_includes(&lib).unwrap();
+                let mut deps = Default::default();
+                let preview = wgsl_include::Scene::Preview(entry.clone())
+                    .load(&mut deps)
+                    .unwrap();
+                assert!(deps.contains(&entry.canonicalize().unwrap()));
+                assert!(deps.contains(&Path::new(wgsl_include::PREVIEW).canonicalize().unwrap()));
+                let module = naga::front::wgsl::parse_str(&preview)
+                    .unwrap_or_else(|e| panic!("{entry:?}: {}", e.emit_to_string(&preview)));
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{entry:?}: {e:?}"));
+                let mut source = wgsl_include::load_wgsl_with_includes(&entry).unwrap();
                 source.push_str(include_str!("../examples/mesh.wgsl"));
                 let module = naga::front::wgsl::parse_str(&source)
-                    .unwrap_or_else(|e| panic!("{lib:?}: {}", e.emit_to_string(&source)));
+                    .unwrap_or_else(|e| panic!("{entry:?}: {}", e.emit_to_string(&source)));
                 assert!(
                     module
                         .entry_points
@@ -540,7 +559,7 @@ mod tests {
                     naga::valid::Capabilities::empty(),
                 )
                 .validate(&module)
-                .unwrap_or_else(|e| panic!("{lib:?}: {e:?}"));
+                .unwrap_or_else(|e| panic!("{entry:?}: {e:?}"));
             }
         }
     }
@@ -563,7 +582,7 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|err| panic!("{path:?}: {err:?}"));
                 bake_count(&module).unwrap();
-                if !path.starts_with("shaders/core") && !path.starts_with("shaders/library") {
+                if path.starts_with("shaders/scenes") {
                     for name in ["vs_main", "fs_main"] {
                         assert!(
                             module.entry_points.iter().any(|e| e.name == name),
@@ -602,7 +621,7 @@ mod tests {
             )
         };
         let source =
-            wgsl_include::load_wgsl_with_includes(Path::new("shaders/scenes/preview_scene.wgsl"))
+            wgsl_include::load_wgsl_with_includes(Path::new("shaders/scenes/terrazzo_floor.wgsl"))
                 .unwrap();
         let valid = compile(&source).unwrap();
         assert!(valid.has_presets && !valid.animated);

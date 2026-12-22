@@ -21,15 +21,21 @@ import sys
 import tempfile
 import threading
 
-INCLUDE_RE = re.compile(r'^\s*//\s*#include\s+"([^"]+)"\s*$')
+INCLUDE_RE = re.compile(r'^\s*//\s*#(include|material)\s+"([^"]+)"\s*$')
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHADERS_ROOT = REPO_ROOT / "shaders"
+PREVIEW = SHADERS_ROOT / "scenes/preview.wgsl"
+
+
+def is_material(path: pathlib.Path) -> bool:
+    return path.resolve().is_relative_to(SHADERS_ROOT / "materials") and not path.name.startswith("_")
 
 
 def expand_wgsl(
     path: pathlib.Path,
     visited: set[pathlib.Path] | None = None,
     stack: list[pathlib.Path] | None = None,
+    material: pathlib.Path | None = None,
 ) -> tuple[str, list[tuple[str, int]]]:
     """Return expanded WGSL text and a 1-indexed source-map `(rel_file, line)`."""
     if visited is None:
@@ -61,9 +67,11 @@ def expand_wgsl(
     for lineno, line in enumerate(text.splitlines(), 1):
         m = INCLUDE_RE.match(line)
         if m:
-            inc_rel = m.group(1)
+            directive, inc_rel = m.groups()
             candidate = resolved.parent / inc_rel
             target = candidate if candidate.is_file() else (SHADERS_ROOT / inc_rel)
+            if directive == "material" and material is not None:
+                target = material
             inc_text, inc_map = expand_wgsl(target, visited, stack + [resolved])
             if inc_text:
                 out_lines.extend(inc_text.splitlines())
@@ -391,12 +399,15 @@ def main() -> int:
     payload: list[dict] = []
     source_maps: dict[str, tuple[list[tuple[str, int]], list[str]]] = {}
 
-    for f in files:
-        code, smap = expand_wgsl(f)
+    variants = [(f, None) for f in files] + [(PREVIEW, f) for f in files if is_material(f)]
+    for f, material in variants:
+        code, smap = expand_wgsl(f, material=material)
         try:
             name = f.resolve().relative_to(REPO_ROOT).as_posix()
         except ValueError:
             name = str(f)
+        if material:
+            name += f" [{material.stem}]"
         has_vs = "fn vs_main" in code
         has_fs = "fn fs_main" in code
         has_bake = "fn fs_bake" in code

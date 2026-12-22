@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from validate_webgpu import expand_wgsl
+from validate_webgpu import PREVIEW, expand_wgsl, is_material
 SHADERS_ROOT = Path("shaders")
 MATERIALS_ROOT = SHADERS_ROOT / "materials"
 
@@ -21,6 +21,8 @@ def validate_all() -> list[Path]:
 def build_manifest(existing_images_dir: Path | None) -> list[dict]:
     assets = []
     for f in sorted(MATERIALS_ROOT.rglob("*.wgsl")):
+        if not is_material(f):
+            continue
         rel = f.relative_to(MATERIALS_ROOT)
         cat = rel.parts[0] if len(rel.parts) > 1 else "other"
         stem = f.stem
@@ -69,7 +71,7 @@ def main() -> int:
                 source = Path(asset["src"])
                 dest = bundle_dir / source.relative_to(MATERIALS_ROOT)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                code, _ = expand_wgsl(source)
+                code, _ = expand_wgsl(PREVIEW, material=source)
                 dest.write_text(code, encoding="utf-8", newline="\n")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

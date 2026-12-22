@@ -1,4 +1,4 @@
-// core/terrazzo_3d.wgsl — 统一 3D 体积水磨石核心引擎
+// materials/terrazzo/_volume.wgsl — 统一 3D 体积水磨石核心引擎
 // 特性：
 //   - 三层级配真 3D 凸多面体碎石（大/中/小连续级配 + 质心排斥 + 幂平面隔离：零凹角啃切、零虚边、零拼图感）
 //   - 差异化磨耗微浮雕（石子微倒角解析法线 + 逐粒微倾角 + 水泥下凹 + ITZ 界面过渡区微暗边）
@@ -8,7 +8,7 @@
 //   - 能量守恒双层 PBR（Smith 各向异性 GGX + 磨损不均的石材固化剂/打蜡 Clearcoat，单次核心求值）
 
 // #include "core/noise.wgsl"
-// #include "core/pbr.wgsl"
+// #include "core/transforms.wgsl"
 // #include "core/material.wgsl"
 
 struct Terrazzo3DConfig {
