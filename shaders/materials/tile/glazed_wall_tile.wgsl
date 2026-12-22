@@ -74,8 +74,9 @@ fn glaze_height(uv: vec2<f32>) -> f32 {
 
 const TILE_COLS: f32 = 3.0;          // 无缝平铺横向砖数（整数）
 const TILE_ROWS: f32 = 6.0;          // 无缝平铺纵向砖数（经典 2:1 长条墙砖）
-const GROUT_HALF_W: f32 = 0.0058;    // 填缝半宽（更纤细真实的墙砖砖缝）
-const BEVEL_W: f32 = 0.018;          // 砖边施釉圆润微倒角宽度
+const TILE_PITCH_M = 0.300; // Center to center, including the joint.
+const GROUT_HALF_W = 0.003 * 0.5 / TILE_PITCH_M;
+const BEVEL_W = 0.005 / TILE_PITCH_M;
 
 struct TileJoint {
     grout_mask: f32,
@@ -296,17 +297,14 @@ fn eval_straight_scratch(uv: vec2<f32>, cells: f32, prob: f32, seed: vec2<f32>) 
 const MATERIAL_MODEL = MODEL_GLAZE;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
     let V = input.view;
-    let P = input.position * scale + params.offset;
-    let tile = 0.65;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-    let px_size = max(length(input.dx), length(input.dy)) * scale;
-
-    let mat = sample_tile_3d(p_obj, Ng, dpx, dpy);
+    let detail = material_coords(input, params, 1.0);
+    let P = detail.p;
+    let px_size = detail.footprint;
+    let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
+    let p_obj = uv.p;
+    let mat = sample_tile_3d(p_obj, Ng, uv.dx, uv.dy);
 
     let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
     let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
@@ -337,7 +335,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
 
         // 解析频率过滤 + 掠射角抗锯齿衰减（正视保留清晰砂粒质感，仅在远景与边缘抑制摩尔纹）
         let view_aa = smoothstep(0.10, 0.28, max(dot(Ng, V), 0.0));
-        let w_wall = (1.0 - smoothstep(0.0040, 0.012, px_size * tile)) * view_aa;
+        let w_wall = (1.0 - smoothstep(0.0040, 0.012, uv.footprint)) * view_aa;
         let w_gm1 = (1.0 - smoothstep(0.38, 1.05, px_size * 185.0)) * view_aa;
         let w_gm3 = (1.0 - smoothstep(0.35, 0.98, px_size * 310.0)) * view_aa;
         let w_gn1 = (1.0 - smoothstep(0.35, 0.95, px_size * 620.0)) * view_aa;

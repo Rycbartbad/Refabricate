@@ -5,7 +5,7 @@ struct MeshVertex {
     @location(1) normal: vec3<f32>,
 };
 
-// Pass precomputed clip positions to keep the example independent of camera layout.
+// Supply positions in meters after model scaling. Clip positions are independent of this mapping.
 @vertex
 fn vs_mesh(@location(0) clip: vec4<f32>, @location(1) position: vec3<f32>,
            @location(2) normal: vec3<f32>) -> MeshVertex {
@@ -18,7 +18,7 @@ fn fs_mesh(mesh: MeshVertex) -> @location(0) vec4<f32> {
     let eye = vec3<f32>(0, 0, 4);
     let input = material_input(mesh.position, mesh.normal, eye - mesh.position, light);
     var params = default_material_params();
-    params.scale = 1.5;
+    params.scale = 1.0;
     params.offset = vec3<f32>(0.125, 0, 0);
     params.tint = vec3<f32>(1.0, 0.95, 0.90);
     params.roughness_bias = 0.05;

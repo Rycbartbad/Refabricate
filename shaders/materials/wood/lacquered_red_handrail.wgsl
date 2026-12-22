@@ -24,7 +24,8 @@
 // ==========================================
 const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.422, 0.135, 0.150); // 猪肝红/深枣红基准漆色 (sRGB，沉稳略冷旧褐红调)
 const BASE_ROUGHNESS: f32 = 0.210;         // 漆膜基础半亮～亮光粗糙度 (0.12 ~ 0.36)
-const TILE_SCALE: f32 = 0.88;              // 三平面平铺密度
+const GRAIN_REPEAT_M = 0.300;
+const WEAR_DOMAIN_M = 0.264;
 const NORMAL_PACK_SCALE: f32 = 5.0;        // 漆面法线 8-bit 放大打包系数（最大坡度 ±0.20 ≈ ±11.3°，等效 ~10.3-bit）
 
 const GRAIN_HEIGHT_AMP: f32 = 0.44;        // 透漆实木细密纤维束与导管微沟起伏强度
@@ -745,17 +746,14 @@ fn eval_paint_blotches_3d(nrot: vec3<f32>, px_size: f32) -> PaintBlotch {
 const MATERIAL_MODEL = MODEL_LACQUER;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
     let V = input.view;
-    let P = input.position * scale + params.offset;
-    let tile = TILE_SCALE;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-    let px_size = max(length(input.dx), length(input.dy)) * scale;
-
-    let mat = sample_handrail_3d(p_obj, Ng, dpx, dpy);
+    let wear = material_coords(input, params, WEAR_DOMAIN_M);
+    let P = wear.p;
+    let px_size = wear.footprint;
+    let uv = material_coords(input, params, GRAIN_REPEAT_M);
+    let p_obj = uv.p;
+    let mat = sample_handrail_3d(p_obj, Ng, uv.dx, uv.dy);
     let view_aa = smoothstep(0.08, 0.26, max(dot(Ng, V), 0.0));
 
     let dn_baked_w = mat.dn_obj;
@@ -829,7 +827,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     // ------------------------------------------------------------------
     // C. 非周期顺纹小裂痕、老化漆裂与细微划痕（三平面平滑混合 + 2D 旋转法线梯度 + 每层足迹 AA）
     // ------------------------------------------------------------------
-    let px_uv = px_size * TILE_SCALE;
+    let px_uv = uv.footprint;
     let ws_raw = pow(abs(Ng), vec3<f32>(12.0));
     let ws = ws_raw / max(ws_raw.x + ws_raw.y + ws_raw.z, 0.0001);
     let gx_s = vec3<f32>(1.0, 0.0, 0.0) - Ng * Ng.x;

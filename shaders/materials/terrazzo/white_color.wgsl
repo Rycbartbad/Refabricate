@@ -12,7 +12,6 @@ fn terrazzo_config() -> Terrazzo3DConfig {
         DIRT_AMOUNT,
         CRACK_AMOUNT,
         SEALER_STRENGTH,
-        40.0, 60.0, 98.0,             // 三档经典碎石级配（对齐实拍碎石粒径与自然水泥缝宽）
         0.58, 0.88, 0.85,             // 密实嵌装 + 饱满水泥网纹
         vec3<f32>(0.56, 0.50, 0.41),  // dirt_binder_srgb
         vec3<f32>(0.56, 0.50, 0.41),  // dirt_chip_srgb

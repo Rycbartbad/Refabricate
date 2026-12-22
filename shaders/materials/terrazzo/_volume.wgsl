@@ -10,6 +10,7 @@
 // #include "core/noise.wgsl"
 // #include "core/transforms.wgsl"
 // #include "core/material.wgsl"
+// #include "_scale.wgsl"
 
 struct Terrazzo3DConfig {
     preset_id: i32,          // 0 = gray_white, 1 = white_color, 2 = white_black
@@ -17,9 +18,6 @@ struct Terrazzo3DConfig {
     dirt_amount: f32,
     crack_amount: f32,
     sealer_strength: f32,
-    scale1: f32,
-    scale2: f32,
-    scale3: f32,
     dens1: f32,
     dens2: f32,
     dens3: f32,
@@ -647,9 +645,10 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     // 2. 三层级配 3D 体积 Voronoi 碎石（还原经典尖角棱面碎石廓形 + 质心排斥杜绝 V/L 啃切 + 表面投影锐利 AA）
     let tight_pack = cfg.preset_id == 1;
     let is_gray_white = cfg.preset_id == 0;
-    let s1 = cfg.scale1;
-    let s2 = cfg.scale2;
-    let s3 = cfg.scale3;
+    let cells = TERRAZZO_VOLUME_M / aggregate_pitch_m(cfg.preset_id);
+    let s1 = cells.x;
+    let s2 = cells.y;
+    let s3 = cells.z;
     let seed1 = vec3<f32>(0.0, 0.0, 0.0);
     let seed2 = vec3<f32>(31.7, 17.3, 53.9);
     let seed3 = vec3<f32>(73.1, 41.9, 13.7);
@@ -879,11 +878,9 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
 }
 
 fn terrazzo_surface(input: MaterialInput, params: MaterialParams, cfg: Terrazzo3DConfig) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
-    let p = input.position * scale + params.offset;
+    let coords = material_coords(input, params, TERRAZZO_VOLUME_M);
     let ng = input.normal;
-    let footprint = max(length(input.dx), length(input.dy)) * scale;
-    let s = eval_terrazzo_3d(p, ng, cfg, footprint);
+    let s = eval_terrazzo_3d(coords.p, ng, cfg, coords.footprint);
     let delta = s.normal_delta - ng * dot(s.normal_delta, ng);
     let tangent = surface_tangent(ng, s.scratch_dir);
     let groove = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);

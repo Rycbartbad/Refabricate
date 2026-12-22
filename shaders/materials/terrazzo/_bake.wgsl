@@ -7,6 +7,7 @@
 
 // #include "core/noise.wgsl"
 // #include "core/bake.wgsl"
+// #include "_scale.wgsl"
 
 struct ChipHit2D {
     sd: f32,              // UV 空间有符号距离（< 0 在石子内部）
@@ -582,10 +583,10 @@ fn bake_terrazzo_2d(uv: vec2<f32>, preset_id: i32, enable_tile_dirt: bool) -> Ba
         0.42, 0.88
     );
 
-    // 3. 三档连续级配 2D 无缝 Voronoi 碎石（整数周期 76 / 108 / 172 + 质心排斥零虚边零凹咬）
-    let s1: f32 = 76.0;
-    let s2: f32 = 108.0;
-    let s3: f32 = 172.0;
+    let cells = round(TERRAZZO_REPEAT_M / aggregate_pitch_m(preset_id));
+    let s1 = cells.x;
+    let s2 = cells.y;
+    let s3 = cells.z;
     let seed1 = vec2<f32>(0.0, 0.0);
     let seed2 = vec2<f32>(31.7, 17.3);
     let seed3 = vec2<f32>(73.1, 41.9);

@@ -12,7 +12,6 @@ fn terrazzo_config() -> Terrazzo3DConfig {
         DIRT_AMOUNT,
         CRACK_AMOUNT,
         SEALER_STRENGTH,
-        38.0, 52.0, 88.0,             // 三档经典碎石级配（大/中/小 Voronoi 尖角碎石）
         0.62, 0.86, 0.56,             // 三层密度（提升大石料密实度，保留自然水泥缝与层次）
         vec3<f32>(0.10, 0.08, 0.06),  // dirt_binder_srgb
         vec3<f32>(0.36, 0.30, 0.22),  // dirt_chip_srgb

@@ -25,6 +25,7 @@ var cloth_aniso_tex: texture_2d<f32>;
 
 const WALES: f32 = 96.0;    // 纵行数量（每线圈 ~21px，保证 2048 贴图锐利清晰）
 const COURSES: f32 = 96.0;  // 横列数量（整数保证无缝平铺）
+const STITCH_PITCH_M = 0.001;
 
 // 计算点到线段的最短距离与切线参数，用于构造真实 V 字针织线圈臂
 struct SegHit {
@@ -227,15 +228,10 @@ fn sample_cloth_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
 const MATERIAL_MODEL = MODEL_FABRIC;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
-    let P = input.position * scale + params.offset;
-    let tile = 2.45;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-
-    var mat = sample_cloth_3d(p_obj, Ng, dpx, dpy);
+    let uv = material_coords(input, params, STITCH_PITCH_M * WALES);
+    var mat = sample_cloth_3d(uv.p, Ng, uv.dx, uv.dy);
+    let P = material_coords(input, params, 0.24).p;
 
     // 非周期 3D 物体空间的大尺度自然摩擦磨损与细密静电浮尘
     let wear3 = fbm3(P * 2.1 + vec3<f32>(4.7, 12.1, 2.3));

@@ -7,18 +7,7 @@ fn align_to(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
 
-async fn export(
-    scene: Scene,
-    out_path: &str,
-    size: u32,
-    time: f32,
-    geometry: u32,
-    material_scale: f32,
-) {
-    let wgsl = scene
-        .load(&mut Default::default())
-        .expect("Failed to load WGSL file with includes");
-
+async fn gpu() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::PRIMARY,
         ..Default::default()
@@ -35,7 +24,7 @@ async fn export(
 
     println!("Using GPU: {}", adapter.get_info().name);
 
-    let (device, queue) = adapter
+    adapter
         .request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("Export 8K Device"),
@@ -46,15 +35,29 @@ async fn export(
             None,
         )
         .await
-        .expect("Failed to create device");
+        .expect("Failed to create device")
+}
+
+async fn export(
+    scene: Scene,
+    out_path: &str,
+    size: u32,
+    time: f32,
+    preview_flags: u32,
+    material_scale: f32,
+) {
+    let wgsl = scene
+        .load(&mut Default::default())
+        .expect("Failed to load scene");
+    let (device, queue) = gpu().await;
 
     let uniforms = Uniforms {
         resolution: [size as f32, size as f32],
         time,
         delta_time: 0.016,
-        geometry,
+        preview_flags,
         material_scale,
-        quat: if geometry == 1 {
+        quat: if preview_flags & 1 != 0 {
             [0.0, 0.25881904, 0.0, 0.9659258]
         } else {
             Uniforms::default().quat
@@ -65,6 +68,24 @@ async fn export(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let material = MaterialPipeline::new(&device, &queue, format, &wgsl, None, &uniforms)
         .expect("Invalid material");
+    let (readback, stride) = render(&device, &queue, &material, format, size);
+    write_ppm(
+        out_path,
+        size,
+        &readback.slice(..).get_mapped_range(),
+        stride,
+    );
+    readback.unmap();
+    println!("Exported {}x{} -> {}", size, size, out_path);
+}
+
+fn render(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    material: &MaterialPipeline,
+    format: wgpu::TextureFormat,
+    size: u32,
+) -> (wgpu::Buffer, usize) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Export Texture"),
         size: wgpu::Extent3d {
@@ -128,7 +149,10 @@ async fn export(
     device.poll(wgpu::Maintain::Wait);
     rx.recv().unwrap().expect("Failed to map readback buffer");
 
-    let data = slice.get_mapped_range();
+    (readback, padded_bytes_per_row as usize)
+}
+
+fn write_ppm(out_path: &str, size: u32, data: &[u8], stride: usize) {
     if let Some(parent) = Path::new(out_path)
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -142,8 +166,8 @@ async fn export(
 
     let mut row_rgb = vec![0u8; size as usize * 3];
     for y in 0..size as usize {
-        let row_start = y * padded_bytes_per_row as usize;
-        let row = &data[row_start..row_start + unpadded_bytes_per_row as usize];
+        let row_start = y * stride;
+        let row = &data[row_start..row_start + size as usize * 4];
         for x in 0..size as usize {
             row_rgb[x * 3] = row[x * 4];
             row_rgb[x * 3 + 1] = row[x * 4 + 1];
@@ -152,10 +176,6 @@ async fn export(
         writer.write_all(&row_rgb).unwrap();
     }
     writer.flush().unwrap();
-
-    drop(data);
-    readback.unmap();
-    println!("Exported {}x{} -> {}", size, size, out_path);
 }
 
 fn main() -> Result<(), String> {
@@ -177,6 +197,164 @@ fn main() -> Result<(), String> {
         .ok()
         .filter(|n| n.is_finite() && *n > 0.0)
         .ok_or("Material scale must be positive and finite")?;
-    pollster::block_on(export(scene, &out, size, time, geometry, scale));
+    let rig = match args.next().as_deref().unwrap_or("studio") {
+        "studio" => 0,
+        "neutral" => 1,
+        "raking" => 2,
+        _ => return Err("Expected studio, neutral or raking".into()),
+    };
+    pollster::block_on(export(
+        scene,
+        &out,
+        size,
+        time,
+        geometry | (rig << 8),
+        scale,
+    ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: u32 = 384;
+
+    // Position is encoded as (meters + 0.5) in linear RGBA8: +/- 1.96 mm per axis.
+    fn check_geometry(positions: &[u8], normals: &[u8], is_box: bool, name: &str) {
+        let mut count = 0;
+        let mut joints = Vec::new();
+        let pitch = match name {
+            "glazed_wall_tile" => Some(0.150),
+            "matte_speckled_strip_tile" => Some(0.060),
+            _ => None,
+        };
+        for (p, n) in positions
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(normals.as_chunks::<4>().0)
+        {
+            if p[3] == 0 {
+                continue;
+            }
+            let [x, y, z] = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0 - 0.5);
+            if is_box {
+                let edge = (x.abs() - 0.234).max(y.abs() - 0.216).max(z.abs() - 0.162);
+                assert!(edge.abs() < 0.0021, "box surface error: {edge}");
+            } else {
+                assert!(((x * x + y * y + z * z).sqrt() - 0.300).abs() < 0.0035);
+            }
+            count += 1;
+            // Sample the first horizontal joint on the front projection, away from crossings.
+            if let Some(step) = pitch
+                && n[3] < 128
+                && (0.025..0.105).contains(&x)
+                && z > 0.15
+                && (y - step).abs() < 0.024
+            {
+                joints.push(y);
+            }
+        }
+        assert!(count > (SIZE * SIZE / 4) as usize);
+        if let Some(step) = pitch {
+            assert!(joints.len() >= 10, "{name}: missing grout on box={is_box}");
+            let measured = joints.iter().sum::<f32>() / joints.len() as f32;
+            eprintln!(
+                "{name} box={is_box}: first joint {:.2} mm",
+                measured * 1000.0
+            );
+            assert!((measured - step).abs() < 0.003);
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a GPU; renders every material under three lights"]
+    fn metric_previews() {
+        let (device, queue) = pollster::block_on(gpu());
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut tested = 0;
+        for dir in fs::read_dir("shaders/materials").unwrap() {
+            let dir = dir.unwrap().path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(dir).unwrap() {
+                let path = file.unwrap().path();
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                if name.starts_with('_') || path.extension().is_none_or(|x| x != "wgsl") {
+                    continue;
+                }
+                let source = Scene::Preview(path.clone())
+                    .load(&mut Default::default())
+                    .unwrap();
+                let mut u = Uniforms {
+                    resolution: [SIZE as f32; 2],
+                    ..Default::default()
+                };
+                let pipeline =
+                    MaterialPipeline::new(&device, &queue, format, &source, None, &u).unwrap();
+                for shape in 0..=1 {
+                    if shape == 1 {
+                        u.quat = [0.0, 0.25881904, 0.0, 0.9659258];
+                    }
+                    let mut draw = |rig: u32, channel: u32| {
+                        u.preview_flags = shape | (rig << 8) | (channel << 16);
+                        pipeline.update(&queue, &u);
+                        let (buf, stride) = render(&device, &queue, &pipeline, format, SIZE);
+                        assert_eq!(stride, SIZE as usize * 4);
+                        let bytes = buf.slice(..).get_mapped_range().to_vec();
+                        buf.unmap();
+                        bytes
+                    };
+                    let positions = draw(0, 3);
+                    let albedo_roughness = draw(0, 1);
+                    let normals = draw(0, 2);
+                    check_geometry(&positions, &normals, shape == 1, name);
+                    let mut lit = Vec::new();
+                    for rig in 0..=2 {
+                        if rig != 0 {
+                            assert!(
+                                albedo_roughness == draw(rig, 1),
+                                "{name} albedo/roughness changed"
+                            );
+                            assert!(normals == draw(rig, 2), "{name} normals/mask changed");
+                        }
+                        let rgb = draw(rig, 0);
+                        if let Some(out) = std::env::var_os("MATERIAL_PREVIEW_DIR") {
+                            let dest = Path::new(&out).join(format!("{name}-{shape}-{rig}.ppm"));
+                            let srgb: Vec<_> = rgb
+                                .iter()
+                                .map(|&v| {
+                                    let x = v as f32 / 255.0;
+                                    let c = if x <= 0.0031308 {
+                                        12.92 * x
+                                    } else {
+                                        1.055 * x.powf(1.0 / 2.4) - 0.055
+                                    };
+                                    (255.0 * c).round() as u8
+                                })
+                                .collect();
+                            write_ppm(dest.to_str().unwrap(), SIZE, &srgb, SIZE as usize * 4);
+                        }
+                        lit.push(rgb);
+                    }
+                    let changed = lit[1]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(lit[2].as_chunks::<4>().0)
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert!(
+                        changed > (SIZE * SIZE / 10) as usize,
+                        "{name}: light had little effect"
+                    );
+                }
+                tested += 1;
+                eprintln!("{name}: passed both shapes and all three rigs");
+            }
+        }
+        assert!(tested >= 8);
+    }
 }

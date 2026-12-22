@@ -96,9 +96,24 @@ cargo run -- shaders/scenes/preview.wgsl
 # Run a specific material
 cargo run -- --material shaders/materials/terrazzo/white_color.wgsl
 
-# Export a box: size, time, geometry and texture density (defaults: sphere 1)
-cargo run --bin export_8k -- --material shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1.5
+# Export a box: resolution, time, geometry, density and lighting
+cargo run --bin export_8k -- --material shaders/materials/tile/glazed_wall_tile.wgsl preview/tile.ppm 1024 0 box 1 neutral
 ```
+
+## Metric dimensions and validation
+
+Use meters for object positions and `offset`, and meters per pixel for `dx` and `dy`. Apply model scale before sampling and express directions in the resulting frame. Multiply millimeter positions by `0.001`. The dimensionless density `scale` defaults to `1`; `2` halves the pitch. The sphere is 600 mm in diameter and the box is 468 × 432 × 324 mm. Camera zoom does not change these dimensions.
+
+These are design targets, not measurements from physical samples:
+
+| Material | Nominal dimensions |
+| --- | --- |
+| Glazed / matte tile | Pitch including grout 300 × 150 / 240 × 60 mm, joint width 3 / 7 mm |
+| Jersey | 1 mm stitch pitch, 96 mm bake repeat |
+| Lacquered wood / black paint | 300 / 150 mm bake repeat, not coating thickness |
+| All terrazzo presets | Volume and floor share [aggregate cell pitches](shaders/materials/terrazzo/_scale.wgsl) of about 7.8–20 mm, not cut chip diameters |
+
+`studio` retains the material-specific display lighting. `neutral` and `raking` share a white light, intensity and shading model; only incidence changes. Cycle rigs with `L` in the viewer. Run `cargo test --bin export_8k metric_previews -- --ignored --nocapture` on a GPU to compare surface channels across three lights on both shapes and check surface positions and grout pitch. Set `MATERIAL_PREVIEW_DIR` to keep the comparison renders.
 
 ## Custom geometry
 
@@ -120,7 +135,7 @@ struct Uniforms {
     mouse: vec4<f32>,      // xy: cursor position, zw: drag offset
     frame: u32,            // Frame counter
     zoom: f32,             // Camera zoom (0.45 ~ 3.0)
-    geometry: u32,         // Material previews: 0 sphere, 1 box
+    preview_flags: u32,    // Bit 0: box; 8–15: lighting; 16–23: inspection channel
     material_scale: f32,   // Positive texture density (default 1)
     quat: vec4<f32>,       // Unit quaternion orientation (x, y, z, w)
 };

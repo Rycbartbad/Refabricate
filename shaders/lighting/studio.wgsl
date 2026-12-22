@@ -176,13 +176,13 @@ fn shade_stone(scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
     let T_s = s.tangent;
     let B_s = cross(N, T_s);
     let key_dir = studio_key(MODEL_STONE);
-    var shaded = eval_terrazzo_direct_pbr(
+    var shaded = eval_coated_ggx(
         N, T_s, B_s, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
-    shaded += eval_terrazzo_direct_pbr(
+    shaded += eval_coated_ggx(
         N, T_s, B_s, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
 
     // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
@@ -378,7 +378,24 @@ fn studio_key(model: u32) -> vec3<f32> {
     }
 }
 
-fn studio_shade(model: u32, scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
+fn preview_key(rig: u32, model: u32) -> vec3<f32> {
+    if (rig == 1u) { return normalize(vec3<f32>(0.35, 0.50, 1.0)); }
+    if (rig == 2u) { return normalize(vec3<f32>(-1.0, 0.20, 0.12)); }
+    return studio_key(model);
+}
+
+fn preview_shade(rig: u32, model: u32, scene: StudioHit, s: MaterialSurface, key: vec3<f32>) -> vec3<f32> {
+    // Matched white lights: only the angle changes between the reference rigs.
+    if (rig != 0u) {
+        let N = s.normal;
+        let T = s.tangent;
+        let direct = eval_coated_ggx(N, T, cross(N, T), scene.view, key, vec3<f32>(2.4),
+            s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness,
+            s.specular_mask * s.specular_ao);
+        let ambient = s.albedo * (0.16 * s.ao);
+        let sheen = s.sheen * 0.22 * pow(1.0 - saturate(dot(N, scene.view)), 3.0) * saturate(dot(N, key));
+        return ambient + (direct + sheen) * s.light_visibility;
+    }
     switch model {
         case MODEL_FABRIC: { return shade_fabric(scene, s); }
         case MODEL_PAINT: { return shade_paint(scene, s); }

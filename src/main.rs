@@ -296,7 +296,13 @@ impl ApplicationHandler for App {
                             self.uniforms.quat = self.drag_quat;
                             println!("[Control] Time, frame & camera reset");
                         }
-                        KeyCode::KeyG => self.uniforms.geometry ^= 1,
+                        KeyCode::KeyG => self.uniforms.preview_flags ^= 1,
+                        KeyCode::KeyL => {
+                            let flags = &mut self.uniforms.preview_flags;
+                            let rig = ((*flags >> 8) + 1) % 3;
+                            *flags = (*flags & 1) | (rig << 8);
+                            println!("[Light] {}", ["studio", "neutral", "raking"][rig as usize]);
+                        }
                         KeyCode::Equal | KeyCode::NumpadAdd => {
                             self.uniforms.material_scale =
                                 (self.uniforms.material_scale * 1.25).min(16.0)

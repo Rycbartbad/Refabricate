@@ -49,7 +49,7 @@ fn eval_aniso_ggx(
 }
 
 // 能量守恒双层各向异性 GGX（修正 F90=1.0、修正垂直划痕展宽 ab > at、叠加石材封釉 Clearcoat）
-fn eval_terrazzo_direct_pbr(
+fn eval_coated_ggx(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
@@ -60,7 +60,8 @@ fn eval_terrazzo_direct_pbr(
     rough: f32,
     aniso: f32,
     clearcoat: f32,
-    cc_rough: f32
+    cc_rough: f32,
+    specular_weight: f32
 ) -> vec3<f32> {
     let L = normalize(L_dir);
     let H = normalize(L + V);
@@ -92,7 +93,7 @@ fn eval_terrazzo_direct_pbr(
     let g_v = NdotV / (NdotV * (1.0 - k) + k);
     let vis = (g_l * g_v) / max(4.0 * NdotL * NdotV, 0.001);
 
-    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis);
+    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis * specular_weight);
 
     // 顶层薄固化剂 / 打蜡 Clearcoat
     var cc_spec: f32 = 0.0;

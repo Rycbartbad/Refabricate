@@ -33,7 +33,8 @@
 // ==========================================
 const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.150, 0.152, 0.156); // 按支架实拍图提取的深炭灰/偏黑银灰廉价防锈漆基色 (sRGB，纯非金属哑漆)
 const BASE_ROUGHNESS: f32        = 0.565;  // 纯非金属廉价防锈漆干哑～微蛋壳粗糙度（无湿亮与金属光泽）
-const TILE_SCALE: f32            = 1.06;   // 三平面平铺密度（还原实拍厚漆流动结坨的饱满疏密节奏）
+const PAINT_REPEAT_M = 0.150;
+const DEFECT_DOMAIN_M = 0.159;
 const NORMAL_PACK_SCALE: f32     = 1.25;   // 法线 8-bit 打包缩放（最大坡度 ±0.800 ≈ ±38.7°，完整保留气泡与小圆粒坡度）
 
 const LUMP_RELIEF_AMP: f32       = 1.44;   // 流动结坨凸粒与融连坨块的饱满立体起伏强度
@@ -984,17 +985,13 @@ fn eval_paint_defects_3d(
 const MATERIAL_MODEL = MODEL_PAINT;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
     let V = input.view;
-    let P = input.position * scale + params.offset;
-    let tile = TILE_SCALE;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-    let px_size = max(length(input.dx), length(input.dy)) * scale;
-
-    let mat = sample_paint_3d(p_obj, Ng, dpx, dpy);
+    let defects = material_coords(input, params, DEFECT_DOMAIN_M);
+    let P = defects.p;
+    let px_size = defects.footprint;
+    let uv = material_coords(input, params, PAINT_REPEAT_M);
+    let mat = sample_paint_3d(uv.p, Ng, uv.dx, uv.dy);
     let view_aa = smoothstep(0.06, 0.24, max(dot(Ng, V), 0.0));
 
     let gx_obj = vec3<f32>(1.0, 0.0, 0.0) - Ng * Ng.x;

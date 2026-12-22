@@ -139,7 +139,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let bay_warm = (dh_hash21(bay_id + vec2<f32>(29.3, 11.7)) - 0.5) * 0.04;
         let bay_tint = vec3<f32>(1.0 + bay_warm, 1.0, 1.0 - bay_warm) * bay_lum;
 
-        let tile = 0.65;
+        let tile = 1.0 / TERRAZZO_REPEAT_M;
         var mat = sample_terrazzo_baked_2d(
             terrazzo_tex, terrazzo_normal_tex, terrazzo_aniso_tex, terrazzo_sampler,
             r_p * tile + bay_off, r_dx * tile, r_dy * tile

@@ -7,7 +7,7 @@ const MODEL_LACQUER = 5u;
 
 // #include "core/triplanar.wgsl"
 
-// All directions and position derivatives are in the same object space.
+// Object space after applying model scale: position in m, dx/dy in m per pixel.
 struct MaterialInput {
     position: vec3<f32>,
     normal: vec3<f32>,
@@ -18,8 +18,8 @@ struct MaterialInput {
 };
 
 struct MaterialParams {
-    scale: f32,
-    offset: vec3<f32>,
+    scale: f32,          // Dimensionless density multiplier (1 = nominal size).
+    offset: vec3<f32>,   // Translation in material meters, after scaling.
     tint: vec3<f32>,
     roughness_bias: f32,
     normal_strength: f32,
@@ -27,6 +27,22 @@ struct MaterialParams {
 
 fn default_material_params() -> MaterialParams {
     return MaterialParams(1.0, vec3<f32>(0), vec3<f32>(1), 0.0, 1.0);
+}
+
+// One domain for baked UVs, analytic detail and their filtering footprints.
+struct MaterialCoords {
+    p: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    footprint: f32,
+};
+
+fn material_coords(input: MaterialInput, params: MaterialParams, period_m: f32) -> MaterialCoords {
+    let density = max(params.scale, 0.0001);
+    let p = (input.position * density + params.offset) / period_m;
+    let dx = input.dx * (density / period_m);
+    let dy = input.dy * (density / period_m);
+    return MaterialCoords(p, dx, dy, max(length(dx), length(dy)));
 }
 
 // Call before branching on visibility. Ray tracers may pass explicit gradients instead.

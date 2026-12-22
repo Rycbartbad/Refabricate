@@ -12,7 +12,7 @@ pub struct Uniforms {
     pub mouse: [f32; 4],
     pub frame: u32,
     pub zoom: f32,
-    pub geometry: u32,
+    pub preview_flags: u32,
     pub material_scale: f32,
     pub quat: [f32; 4],
 }
@@ -26,7 +26,7 @@ impl Default for Uniforms {
             mouse: [0.0; 4],
             frame: 0,
             zoom: 1.0,
-            geometry: 0,
+            preview_flags: 0,
             material_scale: 1.0,
             quat: [0.0, 0.0, 0.0, 1.0],
         }
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn uniform_layout_matches_wgsl() {
         assert_eq!(size_of::<Uniforms>(), 64);
-        assert_eq!(std::mem::offset_of!(Uniforms, geometry), 40);
+        assert_eq!(std::mem::offset_of!(Uniforms, preview_flags), 40);
         assert_eq!(std::mem::offset_of!(Uniforms, material_scale), 44);
         assert_eq!(std::mem::offset_of!(Uniforms, quat), 48);
     }
