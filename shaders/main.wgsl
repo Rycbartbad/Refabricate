@@ -1,3 +1,4 @@
+// @static-preview
 struct Uniforms {
     resolution: vec2<f32>,
     time: f32,

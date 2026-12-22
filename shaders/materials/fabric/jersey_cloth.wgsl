@@ -1,3 +1,4 @@
+// @static-preview
 // materials/fabric/jersey_cloth.wgsl — 深灰佳积布（Single Jersey 纬编针织 + 热压定型）
 // 接入通用预览场景（2048×2048 MRT 完整 PBR 烘焙 + 12 级 Mipmap + 16× 各向异性过滤，消除摩尔纹）
 //
@@ -30,6 +31,7 @@ var cloth_aniso_tex: texture_2d<f32>;
 
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
+// #include "core/triplanar.wgsl"
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -189,11 +191,7 @@ fn eval_single_jersey(uv: vec2<f32>) -> JerseyEval {
     return JerseyEval(h, slope, fiber_dir, loop_mask, ao, course_rnd, wale_rnd, fiber_twist);
 }
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
+// #include "core/bake.wgsl"
 
 @fragment
 fn fs_bake(in: VertexOutput) -> BakeOutput {
@@ -218,7 +216,10 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
     var out: BakeOutput;
     out.albedo_rough = vec4<f32>(col, rough);
     out.normal_height = vec4<f32>(t_normal * 0.5 + 0.5, j.height);
-    out.aniso_data = vec4<f32>(j.fiber_dir * 0.5 + 0.5, j.loop_mask, j.ao);
+    // Double angle keeps opposite fiber directions equivalent during mip filtering.
+    let d = j.fiber_dir;
+    let axis = vec2<f32>(d.x * d.x - d.y * d.y, 2.0 * d.x * d.y);
+    out.aniso_data = vec4<f32>(axis * 0.5 + 0.5, j.loop_mask, j.ao);
     return out;
 }
 
@@ -229,11 +230,17 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
 struct Material {
     albedo: vec3<f32>,
     roughness: f32,
-    normal_ts: vec3<f32>,
-    fiber_dir: vec2<f32>,
+    normal_obj: vec3<f32>,
+    fiber_obj: vec3<f32>,
     aniso_mask: f32,
     ao: f32,
 };
+
+fn fiber_axis(encoded: vec2<f32>) -> vec2<f32> {
+    let d = encoded * 2.0 - 1.0;
+    let a = 0.5 * atan2(d.y, d.x);
+    return vec2<f32>(cos(a), sin(a));
+}
 
 fn sample_cloth_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> Material {
     let w = pow(abs(n), vec3<f32>(10.0));
@@ -242,55 +249,22 @@ fn sample_cloth_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
     let ar = textureSampleGrad(cloth_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
            + textureSampleGrad(cloth_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
            + textureSampleGrad(cloth_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let nh = textureSampleGrad(cloth_normal_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(cloth_normal_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(cloth_normal_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let ad = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-
-    let n_ts = normalize(nh.xyz * 2.0 - 1.0);
-    let dir_raw = ad.xy * 2.0 - 1.0;
-    let f_dir = dir_raw / max(length(dir_raw), 0.0001);
-    return Material(ar.rgb, ar.a, n_ts, f_dir, ad.b, ad.a);
+    let normal = projected_normal(cloth_normal_tex, cloth_sampler, p, dpx, dpy, n, weights, 1.0);
+    let x = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy);
+    let y = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz);
+    let z = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy);
+    let ad = x * weights.x + y * weights.y + z * weights.z;
+    let fiber = plane_vector(fiber_axis(x.xy), fiber_axis(y.xy), fiber_axis(z.xy), weights);
+    return Material(ar.rgb, ar.a, normal, surface_tangent(normal, fiber), ad.b, ad.a);
 }
+
+// #include "core/studio.wgsl"
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let aspect = u.resolution.x / u.resolution.y;
-    let ndc = in.uv * 2.0 - 1.0;
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
-
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
-
-    // 影棚灰渐变背景 + 底部接触阴影（与水磨石 preview 保持完全一致）
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
-
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
-
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    let hit = disc >= 0.0;
-    let t = select(0.0, -b - sqrt(max(disc, 0.0)), hit);
-    let pos = ro + rd * t;
-    let Ng = normalize(pos);
+    let scene = studio_sphere(in.uv, u.resolution, u.zoom);
+    var col = scene.background;
+    let Ng = scene.normal;
     let Nrot = normalize(quat_rotate(u.quat, Ng));
 
     // 在 uniform control flow 中计算偏导数，供硬件 12 级 Mipmap 与各向异性过滤使用
@@ -299,8 +273,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dpx = dpdx(p_obj);
     let dpy = dpdy(p_obj);
 
-    if (hit && t > 0.0) {
-        let V = -rd;
+    if (scene.distance > 0.0) {
+        let V = scene.view;
         var mat = sample_cloth_3d(p_obj, Nrot, dpx, dpy);
 
         // 非周期 3D 球面空间的大尺度自然摩擦磨损（光泽差 + 轻微磨亮发泛）与细密静电浮尘
@@ -325,11 +299,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             mat.albedo = mix(mat.albedo, srgb_to_linear(vec3<f32>(0.78, 0.76, 0.72) * dust_bri), dm3 * dust_alpha);
         }
 
-        let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(Ng.y) > 0.99);
-        let T = normalize(cross(up_ref, Ng));
-        let B = cross(Ng, T);
-        let N = normalize(T * mat.normal_ts.x + B * mat.normal_ts.y + Ng * mat.normal_ts.z);
-        let T_s = normalize(T * mat.fiber_dir.x + B * mat.fiber_dir.y);
+        let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
+        let N = normalize(quat_rotate(q_inv, mat.normal_obj));
+        let T_s = normalize(quat_rotate(q_inv, mat.fiber_obj));
         let B_s = normalize(cross(N, T_s));
 
         let key_dir = vec3<f32>(0.62, 0.72, 0.60);

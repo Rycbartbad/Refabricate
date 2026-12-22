@@ -5,27 +5,42 @@ use std::path::{Path, PathBuf};
 /// 读取并递归展开 WGSL 文件中的 `// #include "relative/path.wgsl"` 指令。
 /// 自动去重（等价于 `#pragma once`），支持相对于当前文件目录或 `shaders/` 目录解析。
 pub fn load_wgsl_with_includes(path: &Path) -> Result<String, String> {
-    let mut visited = HashSet::new();
-    expand_file(path, &mut visited, 0)
+    expand_file(path, &mut HashSet::new(), &mut Vec::new())
 }
 
-fn expand_file(path: &Path, visited: &mut HashSet<PathBuf>, depth: usize) -> Result<String, String> {
-    if depth > 16 {
-        return Err(format!("Include depth limit exceeded while loading {:?}", path));
-    }
+pub fn load_tracked(path: &Path, dependencies: &mut HashSet<PathBuf>) -> Result<String, String> {
+    dependencies.clear();
+    expand_file(path, dependencies, &mut Vec::new())
+}
 
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !visited.insert(canonical) {
+fn expand_file(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    stack: &mut Vec<PathBuf>,
+) -> Result<String, String> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| {
+        // A file can disappear briefly during an editor's atomic save.
+        match (
+            path.parent().and_then(|dir| dir.canonicalize().ok()),
+            path.file_name(),
+        ) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        }
+    });
+    if stack.contains(&canonical) {
+        return Err(format!("Circular include: {stack:?} -> {path:?}"));
+    }
+    if stack.len() >= 64 {
+        return Err(format!("Include nesting exceeds 64 files at {path:?}"));
+    }
+    if !visited.insert(canonical.clone()) {
         return Ok(String::new());
     }
+    stack.push(canonical);
 
-    let source = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read shader {:?}: {e}", path))?;
-
-    // Windows 保存瞬间可能读到空文件，直接透传交由调用方跳过
-    if source.trim().is_empty() {
-        return Ok(source);
-    }
+    let source =
+        fs::read_to_string(path).map_err(|e| format!("Failed to read shader {:?}: {e}", path))?;
 
     let base_dir = path
         .parent()
@@ -36,12 +51,12 @@ fn expand_file(path: &Path, visited: &mut HashSet<PathBuf>, depth: usize) -> Res
     for line in source.lines() {
         if let Some(inc_rel) = parse_include_line(line) {
             let candidate = base_dir.join(inc_rel);
-            let resolved = if candidate.exists() {
+            let resolved = if candidate.is_file() {
                 candidate
             } else {
                 Path::new("shaders").join(inc_rel)
             };
-            let expanded = expand_file(&resolved, visited, depth + 1)?;
+            let expanded = expand_file(&resolved, visited, stack)?;
             if !expanded.is_empty() {
                 out.push_str(&format!("// --- begin include: {inc_rel} ---\n"));
                 out.push_str(&expanded);
@@ -56,14 +71,47 @@ fn expand_file(path: &Path, visited: &mut HashSet<PathBuf>, depth: usize) -> Res
         }
     }
 
+    stack.pop();
     Ok(out)
 }
 
 fn parse_include_line(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
-    let rest = trimmed
-        .strip_prefix("// #include ")
-        .or_else(|| trimmed.strip_prefix("//#include "))?;
+    let rest = line
+        .trim()
+        .strip_prefix("//")?
+        .trim_start()
+        .strip_prefix("#include")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
     let rest = rest.trim();
-    rest.strip_prefix('"')?.strip_suffix('"')
+    let path = rest.strip_prefix('"')?.strip_suffix('"')?;
+    (!path.is_empty() && !path.contains('"')).then_some(path)
+}
+
+#[test]
+fn handles_relative_includes_duplicates_and_cycles() {
+    let dir = std::env::temp_dir().join(format!("shader-includes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let root = dir.join("root.wgsl");
+    let child = dir.join("child.wgsl");
+    fs::write(
+        &root,
+        "//   #include  \"child.wgsl\"\n//#include \"./child.wgsl\"",
+    )
+    .unwrap();
+    fs::write(&child, "const VALUE = 1;").unwrap();
+    let mut files = HashSet::new();
+    let source = load_tracked(&root, &mut files).unwrap();
+    assert_eq!(source.matches("const VALUE").count(), 1);
+    assert_eq!(files.len(), 2);
+    fs::write(&child, "// #include \"root.wgsl\"").unwrap();
+    assert!(
+        load_wgsl_with_includes(&root)
+            .unwrap_err()
+            .contains("Circular include")
+    );
+    fs::remove_file(root).unwrap();
+    fs::remove_file(child).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

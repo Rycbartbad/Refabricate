@@ -1,3 +1,4 @@
+// @static-preview
 // materials/tile/glazed_wall_tile.wgsl — 纯色釉面墙砖（含砖缝几何、微倒角、单砖微倾与微弱使用痕迹）
 // 物理工艺层级：
 //   1. tile_grid   : 矩形墙砖分格 + 哑光水泥填缝槽 + 施釉边缘微倒角 + 单砖随机微倾与批次色差
@@ -29,6 +30,7 @@ var tile_aniso_tex: texture_2d<f32>;
 
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
+// #include "core/triplanar.wgsl"
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -101,11 +103,7 @@ fn glaze_height(uv: vec2<f32>) -> f32 {
     return 0.5 + kiln_warp + orange_peel - dimple_big - dimple_sml;
 }
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
+// #include "core/bake.wgsl"
 
 const TILE_COLS: f32 = 3.0;          // 无缝平铺横向砖数（整数）
 const TILE_ROWS: f32 = 6.0;          // 无缝平铺纵向砖数（经典 2:1 长条墙砖）
@@ -265,7 +263,7 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
 struct Material {
     albedo: vec3<f32>,
     roughness: f32,
-    normal_ts: vec3<f32>,
+    normal_obj: vec3<f32>,
     glaze_mask: f32,
 };
 
@@ -276,16 +274,12 @@ fn sample_tile_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) ->
     let ar = textureSampleGrad(tile_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
            + textureSampleGrad(tile_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
            + textureSampleGrad(tile_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let nh = textureSampleGrad(tile_normal_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_normal_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_normal_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
+    let normal = projected_normal(tile_normal_tex, tile_sampler, p, dpx, dpy, n, weights, NORMAL_PACK_SCALE);
     let ad = textureSampleGrad(tile_aniso_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
            + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
            + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
 
-    let nxy = (nh.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
-    let n_ts = normalize(vec3<f32>(nxy.x, nxy.y, 1.0));
-    return Material(ar.rgb, ar.a, n_ts, ad.a);
+    return Material(ar.rgb, ar.a, normal, ad.a);
 }
 
 // 模拟真实室内清晰的矩形平板灯/灯箱反射（让波浪边和酒窝一目了然）
@@ -369,42 +363,13 @@ fn eval_straight_scratch(uv: vec2<f32>, cells: f32, prob: f32, seed: vec2<f32>) 
     return perp_line * along_fade * (0.55 + 0.45 * dh_hash21(i + seed + vec2<f32>(61.7, 9.3)));
 }
 
+// #include "core/studio.wgsl"
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let aspect = u.resolution.x / u.resolution.y;
-    let ndc = in.uv * 2.0 - 1.0;
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
-
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
-
-    // 影棚灰渐变背景 + 底部接触阴影（与 preview/*.png 完全统一）
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
-
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
-
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    let hit = disc >= 0.0;
-    let t = select(0.0, -b - sqrt(max(disc, 0.0)), hit);
-    let pos = ro + rd * t;
-    let Ng = normalize(pos);
+    let scene = studio_sphere(in.uv, u.resolution, u.zoom);
+    var col = scene.background;
+    let Ng = scene.normal;
     let Nrot = normalize(quat_rotate(u.quat, Ng));
 
     let tile = 0.65;
@@ -414,8 +379,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 屏幕空间像素足迹（在 uniform 控制流外计算，用于消除远景与掠射角的摩尔纹/闪烁）
     let px_size = max(length(dpdx(Nrot)), length(dpdy(Nrot)));
 
-    if (hit && t > 0.0) {
-        let V = -rd;
+    if (scene.distance > 0.0) {
+        let V = scene.view;
         let mat = sample_tile_3d(p_obj, Nrot, dpx, dpy);
 
         // 统一使用随球体四元数旋转的真实物体切线基 (Tu, Tv)，确保釉面波形、倒角与砖缝方向完全一致
@@ -431,7 +396,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let Tu = normalize((axis_u_w - Ng * dot(axis_u_w, Ng)) + vec3<f32>(1e-6));
         let Tv = normalize((axis_v_w - Ng * dot(axis_v_w, Ng)) + vec3<f32>(1e-6));
 
-        var N = normalize(Tu * mat.normal_ts.x + Tv * mat.normal_ts.y + Ng * mat.normal_ts.z);
+        var N = normalize(quat_rotate(q_inv, mat.normal_obj));
 
         // 填缝剂区域全精度实时计算
         let grout_w = 1.0 - mat.glaze_mask;

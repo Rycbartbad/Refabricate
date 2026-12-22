@@ -1,13 +1,14 @@
 mod renderer;
-mod wgsl_include;
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use notify::{EventKind, RecursiveMode, Watcher};
-use renderer::{Renderer, Uniforms};
+use renderer::Renderer;
+use shader_playground::{Uniforms, wgsl_include};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -31,30 +32,21 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
-    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt().max(1e-6);
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+        .sqrt()
+        .max(1e-6);
     [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
 }
 
-fn patch_preset_const(source: &str, preset: i32) -> String {
-    let key = "const PRESET: i32 = ";
-    if let Some(start) = source.find(key) {
-        let after_key = start + key.len();
-        if let Some(rel_end) = source[after_key..].find(';') {
-            let mut out = String::with_capacity(source.len());
-            out.push_str(&source[..after_key]);
-            out.push_str(&preset.to_string());
-            out.push_str(&source[after_key + rel_end..]);
-            return out;
-        }
-    }
-    source.to_string()
-}
-
-fn preset_label(preset: i32) -> &'static str {
-    match preset {
-        1 => "terrazzo_white_color (白底彩石)",
-        2 => "terrazzo_white_black (白底黑石)",
-        _ => "terrazzo_gray_white (灰底白石)",
+fn preset_file(path: &Path, preset: i32) -> Option<PathBuf> {
+    let files = ["gray_white.wgsl", "white_color.wgsl", "white_black.wgsl"];
+    let dir = Path::new("shaders/materials/terrazzo");
+    let current = path.canonicalize().ok()?;
+    let matches = |p: PathBuf| p.canonicalize().as_ref().ok() == Some(&current);
+    if matches("shaders/main.wgsl".into()) || files.iter().any(|f| matches(dir.join(f))) {
+        Some(dir.join(files.get(preset as usize)?))
+    } else {
+        None
     }
 }
 
@@ -70,14 +62,14 @@ struct App {
     last_cursor: (f32, f32),
     drag_offset: (f32, f32),
     drag_quat: [f32; 4],
-    preset: i32,
+    preset: Option<i32>,
+    minimized: bool,
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl App {
     fn new(shader_path: PathBuf) -> Self {
         let reload_flag = Arc::new(AtomicBool::new(false));
-        let watcher = Self::setup_watcher(&shader_path, Arc::clone(&reload_flag));
 
         Self {
             shader_path,
@@ -91,118 +83,80 @@ impl App {
             last_cursor: (0.0, 0.0),
             drag_offset: (0.0, 0.0),
             drag_quat: [0.0, 0.0, 0.0, 1.0],
-            preset: 0,
-            _watcher: watcher,
+            preset: None,
+            minimized: false,
+            _watcher: None,
         }
     }
 
-    fn setup_watcher(
-        shader_path: &PathBuf,
-        reload_flag: Arc<AtomicBool>,
-    ) -> Option<notify::RecommendedWatcher> {
-        let watch_dir = shader_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .to_path_buf();
-
-        let target_name = shader_path.file_name().map(|n| n.to_os_string());
-
+    fn watch(&mut self, paths: HashSet<PathBuf>) -> notify::Result<()> {
+        let dirs: HashSet<_> = paths
+            .iter()
+            .filter_map(|p| p.parent().map(Path::to_path_buf))
+            .collect();
+        let flag = self.reload_flag.clone();
+        let window = self.window.as_ref().unwrap().clone();
         let mut watcher =
-            notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-                if let Ok(event) = res {
-                    let is_modify = matches!(
-                        event.kind,
-                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any
-                    );
-                    if !is_modify {
-                        return;
-                    }
-                    let matches_file = target_name.as_ref().is_none_or(|name| {
-                        event.paths.iter().any(|p| {
-                            p.file_name() == Some(name)
-                                || p.components().any(|c| c.as_os_str() == "core")
-                        })
-                    });
-                    if matches_file {
-                        reload_flag.store(true, Ordering::SeqCst);
-                    }
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                if !matches!(event.kind, EventKind::Access(_))
+                    && event.paths.iter().any(|p| {
+                        paths.contains(p) || p.canonicalize().is_ok_and(|p| paths.contains(&p))
+                    })
+                {
+                    flag.store(true, Ordering::Release);
+                    window.request_redraw();
                 }
-            })
-            .ok()?;
-
-        if let Err(e) = watcher.watch(&watch_dir, RecursiveMode::Recursive) {
-            eprintln!("[Watcher Warning] Failed to watch {:?}: {e}", watch_dir);
-            return None;
+            })?;
+        for dir in dirs {
+            watcher.watch(&dir, RecursiveMode::NonRecursive)?;
         }
-        let core_dir = std::path::Path::new("shaders/core");
-        if core_dir.exists() && core_dir != watch_dir {
-            let _ = watcher.watch(core_dir, RecursiveMode::Recursive);
-        }
+        self._watcher = Some(watcher);
+        Ok(())
+    }
 
-        println!("[Watcher] Watching {:?}", shader_path);
-        Some(watcher)
+    fn load(&mut self, path: PathBuf, preset: Option<i32>) {
+        let mut paths = HashSet::new();
+        let result = wgsl_include::load_tracked(&path, &mut paths).and_then(|source| {
+            self.renderer
+                .as_mut()
+                .unwrap()
+                .reload(&source, preset, &self.uniforms)
+        });
+        if let Err(err) = result {
+            eprintln!("[Shader Error] {path:?}: {err}");
+            if self.shader_path != path {
+                return;
+            }
+        } else {
+            self.window
+                .as_ref()
+                .unwrap()
+                .set_title(&format!("wgpu Shader Playground - {}", path.display()));
+            self.shader_path = path;
+            self.preset = preset;
+            println!("[Reload] {:?} preset={preset:?}", self.shader_path);
+        }
+        if let Err(err) = self.watch(paths) {
+            eprintln!("[Watcher] {err}");
+        }
+        self.last_frame = Instant::now();
     }
 
     fn try_reload_shader(&mut self) {
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-
-        match wgsl_include::load_wgsl_with_includes(&self.shader_path) {
-            Ok(source) => {
-                // Skip empty reads that can happen mid-save on Windows.
-                if source.trim().is_empty() {
-                    return;
-                }
-                let final_src = if source.contains("const PRESET: i32 = ") {
-                    patch_preset_const(&source, self.preset)
-                } else {
-                    source
-                };
-                match renderer.reload_shader(&final_src) {
-                    Ok(()) => {
-                        println!("[Reload] Shader reloaded: {:?}", self.shader_path);
-                    }
-                    Err(err) => {
-                        eprintln!("[Shader Error] Keeping previous pipeline:\n{err}");
-                    }
-                }
-            }
-            Err(err) => {
-                eprintln!("[Read Error] {err}");
-            }
-        }
+        self.load(self.shader_path.clone(), self.preset);
     }
 
     fn switch_preset(&mut self, preset: i32) {
-        self.preset = preset;
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-
-        if let Ok(source) = wgsl_include::load_wgsl_with_includes(&self.shader_path) {
-            if source.contains("const PRESET: i32 = ") {
-                let patched = patch_preset_const(&source, preset);
-                match renderer.reload_shader(&patched) {
-                    Ok(()) => println!("[Preset] {} (PRESET={preset})", preset_label(preset)),
-                    Err(err) => eprintln!("[Shader Error] Preset switch failed:\n{err}"),
-                }
-                return;
-            }
-        }
-
-        // 单材质球预览模式：按键 1/2/3 直接切换对应预设文件
-        let target_path = match preset {
-            1 => PathBuf::from("shaders/materials/terrazzo/white_color.wgsl"),
-            2 => PathBuf::from("shaders/materials/terrazzo/white_black.wgsl"),
-            _ => PathBuf::from("shaders/materials/terrazzo/gray_white.wgsl"),
-        };
-        if let Ok(source) = wgsl_include::load_wgsl_with_includes(&target_path) {
-            match renderer.reload_shader(&source) {
-                Ok(()) => println!("[Preset] {} -> {:?}", preset_label(preset), target_path),
-                Err(err) => eprintln!("[Shader Error] Preset switch failed:\n{err}"),
-            }
+        if self
+            .renderer
+            .as_ref()
+            .and_then(|r| r.material.as_ref())
+            .is_some_and(|m| m.has_presets)
+        {
+            self.load(self.shader_path.clone(), Some(preset));
+        } else if let Some(path) = preset_file(&self.shader_path, preset) {
+            self.load(path, None);
         }
     }
 }
@@ -224,18 +178,16 @@ impl ApplicationHandler for App {
                 .expect("Failed to create window"),
         );
 
-        let initial_source = wgsl_include::load_wgsl_with_includes(&self.shader_path).unwrap_or_else(|e| {
-            eprintln!("[Read Error] {e}");
-            String::new()
-        });
-
-        let renderer = pollster::block_on(Renderer::new(Arc::clone(&window), &initial_source));
+        let renderer = pollster::block_on(Renderer::new(Arc::clone(&window)));
         let size = renderer.size();
-        self.uniforms.resolution = [size.width as f32, size.height as f32];
+        self.minimized = size.width == 0 || size.height == 0;
+        self.uniforms.resolution = [size.width.max(1) as f32, size.height.max(1) as f32];
         self.last_frame = Instant::now();
 
+        window.request_redraw();
         self.window = Some(window);
         self.renderer = Some(renderer);
+        self.try_reload_shader();
     }
 
     fn window_event(
@@ -247,6 +199,11 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(new_size) => {
+                self.minimized = new_size.width == 0 || new_size.height == 0;
+                if self.minimized {
+                    return;
+                }
+                self.last_frame = Instant::now();
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.resize(new_size);
                     self.uniforms.resolution = [new_size.width as f32, new_size.height as f32];
@@ -281,6 +238,15 @@ impl ApplicationHandler for App {
                 self.uniforms.mouse[2] = self.drag_offset.0;
                 self.uniforms.mouse[3] = self.drag_offset.1;
                 self.uniforms.quat = self.drag_quat;
+                if !self.mouse_pressed
+                    && self
+                        .renderer
+                        .as_ref()
+                        .and_then(|r| r.material.as_ref())
+                        .is_some_and(|m| !m.animated)
+                {
+                    return;
+                }
             }
             WindowEvent::MouseInput {
                 state,
@@ -297,15 +263,22 @@ impl ApplicationHandler for App {
                 };
                 self.uniforms.zoom = (self.uniforms.zoom * (1.0 - scroll * 0.12)).clamp(0.45, 3.0);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match code {
                         KeyCode::Escape => event_loop.exit(),
                         KeyCode::Space => {
                             self.paused = !self.paused;
-                            println!("[Control] {}", if self.paused { "Paused" } else { "Resumed" });
+                            self.last_frame = Instant::now();
+                            println!(
+                                "[Control] {}",
+                                if self.paused { "Paused" } else { "Resumed" }
+                            );
                         }
                         KeyCode::KeyR => {
+                            self.last_frame = Instant::now();
                             self.uniforms.time = 0.0;
                             self.uniforms.frame = 0;
                             self.drag_offset = (0.0, 0.0);
@@ -327,6 +300,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.minimized {
+                    return;
+                }
                 if self.reload_flag.swap(false, Ordering::SeqCst) {
                     self.try_reload_shader();
                 }
@@ -344,24 +320,26 @@ impl ApplicationHandler for App {
                 }
 
                 if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.update_uniforms(&self.uniforms);
-                    match renderer.render() {
-                        Ok(()) => {}
+                    match renderer.render(&self.uniforms) {
+                        Ok(()) => {
+                            if self.paused
+                                || !renderer.material.as_ref().is_some_and(|m| m.animated)
+                            {
+                                return;
+                            }
+                        }
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             let size = renderer.size();
                             renderer.resize(size);
                         }
                         Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
                         Err(wgpu::SurfaceError::Timeout) => {}
-                        Err(wgpu::SurfaceError::Other) => {}
+                        Err(wgpu::SurfaceError::Other) => return,
                     }
                 }
             }
-            _ => {}
+            _ => return,
         }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -377,8 +355,23 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("shaders/main.wgsl"));
 
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new(shader_path);
     event_loop.run_app(&mut app).expect("Event loop error");
+}
+
+#[test]
+fn preset_keys_only_switch_terrazzo_files() {
+    let second = preset_file(Path::new("shaders/main.wgsl"), 1).unwrap();
+    assert_eq!(
+        second,
+        Path::new("shaders/materials/terrazzo/white_color.wgsl")
+    );
+    assert!(
+        preset_file(&second, 2)
+            .unwrap()
+            .ends_with("white_black.wgsl")
+    );
+    assert!(preset_file(Path::new("shaders/materials/fabric/jersey_cloth.wgsl"), 1).is_none());
 }

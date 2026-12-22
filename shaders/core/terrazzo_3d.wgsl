@@ -9,6 +9,7 @@
 
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
+// #include "core/studio.wgsl"
 
 struct Terrazzo3DConfig {
     preset_id: i32,          // 0 = gray_white, 1 = white_color, 2 = white_black
@@ -948,92 +949,63 @@ fn render_terrazzo_sphere_3d(
     quat: vec4<f32>,
     cfg: Terrazzo3DConfig
 ) -> vec4<f32> {
-    let aspect = resolution.x / resolution.y;
-    let ndc = vec2<f32>((in_uv.x / aspect) * 2.0 - 1.0, in_uv.y * 2.0 - 1.0);
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
+    let uv = vec2<f32>(in_uv.x / (resolution.x / resolution.y), in_uv.y);
+    let scene = studio_sphere(uv, resolution, zoom);
+    var col = scene.background;
+    let t = scene.distance;
+    if (t > 0.0) {
+        let Ng = scene.normal;
+        let V = scene.view;
 
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
+        let Nrot = normalize(quat_rotate(quat, Ng));
+        // 按当前相机命中距离 t、画布高度与视角倾角实时计算球面 1 像素真实世界弧长（缩放/低分辨率下永不虚边）
+        let px_world = (2.0 / max(resolution.y, 1.0)) * (max(t, 0.12) / 2.1) / max(dot(Ng, V), 0.25);
+        let s = eval_terrazzo_3d(Nrot, cfg, px_world);
 
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
+        // 把物体空间的微浮雕法线偏移与磨痕切线逆旋转回世界空间
+        let q_inv = vec4<f32>(-quat.xyz, quat.w);
+        let nd_world_raw = quat_rotate(q_inv, s.normal_delta);
+        // 投影到球面切平面，保证微浮雕不拉偏法线长度
+        let nd_world = nd_world_raw - Ng * dot(nd_world_raw, Ng);
 
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
+        let T_s_raw = quat_rotate(q_inv, s.scratch_dir);
+        let T_s_g = normalize(T_s_raw - Ng * dot(T_s_raw, Ng) + vec3<f32>(0.0001, 0.0002, 0.0));
+        let B_s_g = normalize(cross(Ng, T_s_g));
 
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    if (disc >= 0.0) {
-        let t = -b - sqrt(disc);
-        if (t > 0.0) {
-            let pos = ro + rd * t;
-            let Ng = normalize(pos);
-            let V = -rd;
+        // 极克制的微磨痕法线倾斜（比原先降低 ~15 倍，消除深黑铣槽感）
+        let groove_tilt = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);
+        let N = normalize(Ng + clamp(nd_world, vec3<f32>(-0.42), vec3<f32>(0.42)) + B_s_g * groove_tilt);
 
-            let Nrot = normalize(quat_rotate(quat, Ng));
-            // 按当前相机命中距离 t、画布高度与视角倾角实时计算球面 1 像素真实世界弧长（缩放/低分辨率下永不虚边）
-            let px_world = (2.0 / max(resolution.y, 1.0)) * (max(t, 0.12) / 2.1) / max(dot(Ng, V), 0.25);
-            let s = eval_terrazzo_3d(Nrot, cfg, px_world);
+        // 相对最终扰动法线 N 严格重新正交化切线帧（修复原先与 Ng 正交导致的 GGX 畸变）
+        let T_n = normalize(T_s_g - N * dot(T_s_g, N) + vec3<f32>(0.0001, 0.0, 0.0));
+        let B_n = normalize(cross(N, T_n));
 
-            // 把物体空间的微浮雕法线偏移与磨痕切线逆旋转回世界空间
-            let q_inv = vec4<f32>(-quat.xyz, quat.w);
-            let nd_world_raw = quat_rotate(q_inv, s.normal_delta);
-            // 投影到球面切平面，保证微浮雕不拉偏法线长度
-            let nd_world = nd_world_raw - Ng * dot(nd_world_raw, Ng);
+        let aniso = mix(0.02, 0.42, s.scratch_mask * mix(0.45, 1.0, s.chip_mask));
 
-            let T_s_raw = quat_rotate(q_inv, s.scratch_dir);
-            let T_s_g = normalize(T_s_raw - Ng * dot(T_s_raw, Ng) + vec3<f32>(0.0001, 0.0002, 0.0));
-            let B_s_g = normalize(cross(Ng, T_s_g));
+        let key_dir = vec3<f32>(0.62, 0.72, 0.60);
+        var shaded = eval_terrazzo_direct_pbr(
+            N, T_n, B_n, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
+            s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
+        );
+        shaded += eval_terrazzo_direct_pbr(
+            N, T_n, B_n, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
+            s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
+        );
 
-            // 极克制的微磨痕法线倾斜（比原先降低 ~15 倍，消除深黑铣槽感）
-            let groove_tilt = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);
-            let N = normalize(Ng + clamp(nd_world, vec3<f32>(-0.42), vec3<f32>(0.42)) + B_s_g * groove_tilt);
+        // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
+        let R = reflect(-V, N);
+        let NdotV = max(dot(N, V), 0.001);
+        let f_ibl = 0.04 + (max(1.0 - s.roughness, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
+        let f_cc_ibl = 0.04 + (max(1.0 - s.clearcoat_rough, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
+        let cc_energy = 1.0 - s.clearcoat * f_cc_ibl;
 
-            // 相对最终扰动法线 N 严格重新正交化切线帧（修复原先与 Ng 正交导致的 GGX 畸变）
-            let T_n = normalize(T_s_g - N * dot(T_s_g, N) + vec3<f32>(0.0001, 0.0, 0.0));
-            let B_n = normalize(cross(N, T_n));
+        let spec_ibl = studio_env_color(R, s.roughness) * f_ibl * (1.0 - s.roughness * 0.55) * 1.12;
+        let cc_ibl = studio_env_color(R, s.clearcoat_rough) * f_cc_ibl * s.clearcoat * (1.0 - s.clearcoat_rough * 0.45) * 0.92;
+        let diff_ibl = s.albedo * (1.0 - f_ibl) * studio_env_color(N, 1.0) * 0.44;
+        let bounce_ibl = s.albedo * (1.0 - f_ibl) * vec3<f32>(0.18, 0.17, 0.16) * max(-Ng.y, 0.0) * 0.42;
 
-            let aniso = mix(0.02, 0.42, s.scratch_mask * mix(0.45, 1.0, s.chip_mask));
-
-            let key_dir = vec3<f32>(0.62, 0.72, 0.60);
-            var shaded = eval_terrazzo_direct_pbr(
-                N, T_n, B_n, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
-                s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
-            );
-            shaded += eval_terrazzo_direct_pbr(
-                N, T_n, B_n, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
-                s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
-            );
-
-            // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
-            let R = reflect(-V, N);
-            let NdotV = max(dot(N, V), 0.001);
-            let f_ibl = 0.04 + (max(1.0 - s.roughness, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
-            let f_cc_ibl = 0.04 + (max(1.0 - s.clearcoat_rough, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
-            let cc_energy = 1.0 - s.clearcoat * f_cc_ibl;
-
-            let spec_ibl = studio_env_color(R, s.roughness) * f_ibl * (1.0 - s.roughness * 0.55) * 1.12;
-            let cc_ibl = studio_env_color(R, s.clearcoat_rough) * f_cc_ibl * s.clearcoat * (1.0 - s.clearcoat_rough * 0.45) * 0.92;
-            let diff_ibl = s.albedo * (1.0 - f_ibl) * studio_env_color(N, 1.0) * 0.44;
-            let bounce_ibl = s.albedo * (1.0 - f_ibl) * vec3<f32>(0.18, 0.17, 0.16) * max(-Ng.y, 0.0) * 0.42;
-
-            shaded += (diff_ibl + bounce_ibl + spec_ibl) * cc_energy + cc_ibl;
-            col = shaded;
-        }
+        shaded += (diff_ibl + bounce_ibl + spec_ibl) * cc_energy + cc_ibl;
+        col = shaded;
     }
 
     return vec4<f32>(aces_tonemap(col), 1.0);

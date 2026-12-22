@@ -1,31 +1,12 @@
 """Validate WGSL #include directives and emit gallery assets.json manifest."""
 
 import json
-import re
 import sys
 from pathlib import Path
 
-INCLUDE_RE = re.compile(r'^\s*//\s*#include\s+"([^"]+)"\s*$')
+from validate_webgpu import expand_wgsl
 SHADERS_ROOT = Path("shaders")
 MATERIALS_ROOT = SHADERS_ROOT / "materials"
-
-
-def check_includes(path: Path, stack: list[Path]) -> None:
-    if path in stack:
-        cycle = " -> ".join(str(p) for p in stack + [path])
-        raise ValueError(f"Circular include detected: {cycle}")
-    if not path.is_file():
-        raise FileNotFoundError(f"Missing include target: {path}")
-
-    text = path.read_text(encoding="utf-8")
-    for lineno, line in enumerate(text.splitlines(), 1):
-        m = INCLUDE_RE.match(line)
-        if m:
-            target = SHADERS_ROOT / m.group(1)
-            try:
-                check_includes(target, stack + [path])
-            except Exception as exc:
-                raise ValueError(f"{path}:{lineno}: {exc}") from exc
 
 
 def validate_all() -> list[Path]:
@@ -33,7 +14,7 @@ def validate_all() -> list[Path]:
     if not files:
         raise RuntimeError("No .wgsl files found under shaders/")
     for f in files:
-        check_includes(f, [])
+        expand_wgsl(f)
     return files
 
 

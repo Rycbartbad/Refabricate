@@ -1,3 +1,4 @@
+// @static-preview
 // 建筑水磨石地面建模（Architectural Terrazzo Floor）
 // 特性：2048×2048 MRT 完整 PBR 烘焙（12 级 Mipmap + 16× 各向异性过滤）
 //       三层级配无缝凸多边形骨料、差异化磨耗微浮雕、真实 3.6mm 氧化做旧黄铜分隔条、
@@ -46,7 +47,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
 // 1. 水磨石材质烘焙（仅加载/热重载时执行 1 次；大尺度脏污留在世界空间连续计算）
 //    PRESET: 0 = 灰底白石 (gray_white), 1 = 白底彩石 (white_color), 2 = 白底黑石 (white_black)
 // ==========================================
-const PRESET: i32 = 0;
+override PRESET: i32 = 0;
 
 // #include "core/terrazzo_2d.wgsl"
 

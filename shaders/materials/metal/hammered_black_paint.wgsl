@@ -1,3 +1,4 @@
+// @static-preview
 // =========================================================================
 // shaders/materials/metal/hammered_black_paint.wgsl
 // 廉价银灰防锈漆（油漆厚涂流动结坨 + 偶发小圆漆粒与气泡小凸起 + 无金属光泽纯电介质哑漆）
@@ -635,11 +636,7 @@ fn baked_surface_height(uv: vec2<f32>) -> f32 {
     return 0.20 + rl.height + sk.x;
 }
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
+// #include "core/bake.wgsl"
 
 @fragment
 fn fs_bake(in: VertexOutput) -> BakeOutput {
@@ -1047,43 +1044,13 @@ fn antirust_paint_env_color(rd: vec3<f32>, rough: f32) -> vec3<f32> {
     return col;
 }
 
+// #include "core/studio.wgsl"
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let aspect = u.resolution.x / u.resolution.y;
-    let ndc = in.uv * 2.0 - 1.0;
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
-
-    // 与 Refabricate 全库一致的影棚相机与视角
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
-
-    // 统一影棚灰渐变背景 + 底部接触阴影
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
-
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
-
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    let hit = disc >= 0.0;
-    let t = select(0.0, -b - sqrt(max(disc, 0.0)), hit);
-    let pos = ro + rd * t;
-    let Ng = normalize(pos);
+    let scene = studio_sphere(in.uv, u.resolution, u.zoom);
+    var col = scene.background;
+    let Ng = scene.normal;
     let Nrot = normalize(quat_rotate(u.quat, Ng));
 
     // 所有偏导数严格在 uniform control flow 中计算，确保 Naga / wgpu 24 零报错
@@ -1092,8 +1059,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dpy = dpdy(p_obj);
     let px_size = max(length(dpdx(Nrot)), length(dpdy(Nrot)));
 
-    if (hit && t > 0.0) {
-        let V = -rd;
+    if (scene.distance > 0.0) {
+        let V = scene.view;
         let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
 
         let mat = sample_paint_3d(p_obj, Nrot, dpx, dpy);

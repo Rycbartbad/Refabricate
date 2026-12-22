@@ -89,11 +89,13 @@ cargo run -- shaders/materials/terrazzo/white_color.wgsl
 
 - **Left drag**: 1:1 quaternion orbit rotation (no gimbal lock)
 - **Scroll wheel**: Zoom camera with distance-adaptive rotation speed
-- **`1` / `2` / `3`**: Switch terrazzo presets (gray-white / white-color / white-black)
+- **`1` / `2` / `3`**: Switch presets in terrazzo materials and scenes only (gray-white / white-color / white-black)
 - **`Space`**: Pause or resume `u.time`
 - **`R`**: Reset view, zoom, time, and frame counter
-- **`F5`**: Force reload shader (auto-reloads on save, including `shaders/core/`)
+- **`F5`**: Reload the active preset (saving the entry file or any included file also triggers a reload)
 - **`Esc`**: Exit
+
+Entries marked `// @static-preview` redraw on input, window changes and file updates. Remove the marker for time-based animation. Scenes with selectable presets declare their default with `override PRESET: i32 = 0;`.
 
 ## Built-in Uniforms
 

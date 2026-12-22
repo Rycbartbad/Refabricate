@@ -45,6 +45,8 @@ def expand_wgsl(
         raise FileNotFoundError(f"Missing shader/include file: {path}")
     if resolved in visited:
         return "", []
+    if len(stack) >= 64:
+        raise ValueError(f"Include nesting exceeds 64 files at {path}")
     visited.add(resolved)
 
     try:

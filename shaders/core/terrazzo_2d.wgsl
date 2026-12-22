@@ -9,11 +9,7 @@
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
+// #include "core/bake.wgsl"
 
 struct ChipHit2D {
     sd: f32,              // UV 空间有符号距离（< 0 在石子内部）

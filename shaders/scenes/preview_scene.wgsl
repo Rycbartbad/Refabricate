@@ -1,3 +1,4 @@
+// @static-preview
 // 通用预览场景（Common Material Sphere Preview）
 // 特性：影棚单材质球预览 + 2048×2048 MRT 完整 PBR 烘焙（Albedo/Roughness + Normal/Height + Anisotropy）
 //       12 级 Mipmap + 16× 各向异性过滤、修复版三平面法线/切线混合、四元数 1:1 拖动旋转 + 1/2/3 预设切换
@@ -45,7 +46,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
 // 1. 水磨石材质烘焙（仅在加载/热重载时执行 1 次，自动生成 12 级 Mipmap）
 //    PRESET: 0 = 灰底白石 (gray_white), 1 = 白底彩石 (white_color), 2 = 白底黑石 (white_black)
 // ==========================================
-const PRESET: i32 = 0;
+override PRESET: i32 = 0;
 
 // #include "core/terrazzo_2d.wgsl"
 
@@ -57,42 +58,13 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
 // ==========================================
 // 2. 影棚单材质球预览（修复版三平面法线 + 双层固化剂能量守恒 PBR）
 // ==========================================
+// #include "core/studio.wgsl"
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let aspect = u.resolution.x / u.resolution.y;
-    let ndc = in.uv * 2.0 - 1.0;
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
-
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
-
-    // 影棚灰渐变背景 + 底部接触阴影
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
-
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
-
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    let hit = disc >= 0.0;
-    let t = select(0.0, -b - sqrt(max(disc, 0.0)), hit);
-    let pos = ro + rd * t;
-    let Ng = normalize(pos);
+    let scene = studio_sphere(in.uv, u.resolution, u.zoom);
+    var col = scene.background;
+    let Ng = scene.normal;
     let Nrot = normalize(quat_rotate(u.quat, Ng));
 
     let tile = 0.55;
@@ -100,8 +72,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dpx = dpdx(p_obj);
     let dpy = dpdy(p_obj);
 
-    if (hit && t > 0.0) {
-        let V = -rd;
+    if (scene.distance > 0.0) {
+        let V = scene.view;
         let mat = sample_terrazzo_triplanar(
             terrazzo_tex, terrazzo_normal_tex, terrazzo_aniso_tex, terrazzo_sampler,
             p_obj, Nrot, dpx, dpy

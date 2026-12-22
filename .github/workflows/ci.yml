@@ -21,3 +21,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check Rust workspace
         run: cargo check --all-targets --locked
+      - name: Test native shader loading and validation
+        run: cargo test --locked

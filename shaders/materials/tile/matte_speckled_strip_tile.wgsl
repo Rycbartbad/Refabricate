@@ -1,3 +1,4 @@
+// @static-preview
 // =========================================================================
 // shaders/materials/tile/matte_speckled_strip_tile.wgsl
 // 哑光灰色通体麻点条形砖（外墙/楼梯间墙裙通体条砖）
@@ -12,6 +13,7 @@
 
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
+// #include "core/triplanar.wgsl"
 
 struct Uniforms {
     resolution: vec2<f32>,
@@ -80,11 +82,7 @@ fn eval_speck_layer(uv: vec2<f32>, cells: f32, prob: f32, r_min: f32, r_max: f32
     return vec2<f32>(core * shade, halo * shade);
 }
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
+// #include "core/bake.wgsl"
 
 const TILE_COLS: f32 = 2.0;          // 无缝平铺横向砖数
 const TILE_ROWS: f32 = 8.0;          // 无缝平铺纵向砖数（1:4 比例条形砖）
@@ -254,7 +252,7 @@ fn fs_bake(in: VertexOutput) -> BakeOutput {
 struct Material {
     albedo: vec3<f32>,
     roughness: f32,
-    normal_ts: vec3<f32>,
+    normal_obj: vec3<f32>,
     tile_mask: f32,
 };
 
@@ -265,54 +263,21 @@ fn sample_tile_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) ->
     let ar = textureSampleGrad(tile_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
            + textureSampleGrad(tile_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
            + textureSampleGrad(tile_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let nh = textureSampleGrad(tile_normal_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_normal_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_normal_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
+    let normal = projected_normal(tile_normal_tex, tile_sampler, p, dpx, dpy, n, weights, NORMAL_PACK_SCALE);
     let ad = textureSampleGrad(tile_aniso_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
            + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
            + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
 
-    let nxy = (nh.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
-    let n_ts = normalize(vec3<f32>(nxy.x, nxy.y, 1.0));
-    return Material(ar.rgb, ar.a, n_ts, ad.a);
+    return Material(ar.rgb, ar.a, normal, ad.a);
 }
+
+// #include "core/studio.wgsl"
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let aspect = u.resolution.x / u.resolution.y;
-    let ndc = in.uv * 2.0 - 1.0;
-    let p = vec2<f32>(ndc.x * aspect, ndc.y);
-
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
-    let cw = normalize(-ro);
-    let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
-    let cv = cross(cu, cw);
-    let rd = normalize(p.x * cu + p.y * cv + 2.1 * cw);
-
-    // 统一影棚灰渐变背景 + 底部接触阴影
-    let bg_t = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
-    let bg_rad = clamp(1.0 - 0.35 * dot(p, p), 0.55, 1.0);
-    var col = mix(vec3<f32>(0.22, 0.215, 0.205), vec3<f32>(0.12, 0.125, 0.135), bg_t) * bg_rad;
-
-    if (rd.y < -0.0001) {
-        let t_floor = (-1.0 - ro.y) / rd.y;
-        if (t_floor > 0.0 && t_floor < 20.0) {
-            let fp = ro + rd * t_floor;
-            let dist2 = fp.x * fp.x + (fp.z + 0.15) * (fp.z + 0.15);
-            let floor_fade = exp(-0.08 * t_floor * t_floor);
-            let contact = clamp(1.0 - 0.65 * exp(-dist2 * 1.25), 0.0, 1.0);
-            let floor_col = vec3<f32>(0.21, 0.205, 0.195) * contact;
-            col = mix(col, floor_col, floor_fade);
-        }
-    }
-
-    let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
-    let disc = b * b - c;
-    let hit = disc >= 0.0;
-    let t = select(0.0, -b - sqrt(max(disc, 0.0)), hit);
-    let pos = ro + rd * t;
-    let Ng = normalize(pos);
+    let scene = studio_sphere(in.uv, u.resolution, u.zoom);
+    var col = scene.background;
+    let Ng = scene.normal;
     let Nrot = normalize(quat_rotate(u.quat, Ng));
 
     let tile = 0.68;
@@ -321,14 +286,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dpy = dpdy(p_obj);
     let px_size = max(length(dpdx(Nrot)), length(dpdy(Nrot)));
 
-    if (hit && t > 0.0) {
-        let V = -rd;
+    if (scene.distance > 0.0) {
+        let V = scene.view;
         let mat = sample_tile_3d(p_obj, Nrot, dpx, dpy);
 
-        let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(Ng.y) > 0.99);
-        let T = normalize(cross(up_ref, Ng));
+        let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
+        let T = quat_rotate(q_inv, surface_tangent(Nrot, vec3<f32>(1, 0, 0)));
         let B = cross(Ng, T);
-        var N = normalize(T * mat.normal_ts.x + B * mat.normal_ts.y + Ng * mat.normal_ts.z);
+        var N = normalize(quat_rotate(q_inv, mat.normal_obj));
 
         let grout_w = 1.0 - mat.tile_mask;
         var grout_albedo_detail: f32 = 1.0;
@@ -350,7 +315,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let obj_v = select(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), is_y), vec3<f32>(0.0, 1.0, 0.0), is_x);
 
             // 逆四元数旋转得到真实随球体旋转的切线基 (Tu, Tv)
-            let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
             let axis_u_w = quat_rotate(q_inv, obj_u);
             let axis_v_w = quat_rotate(q_inv, obj_v);
             let Tu = normalize((axis_u_w - Ng * dot(axis_u_w, Ng)) + vec3<f32>(1e-6));
