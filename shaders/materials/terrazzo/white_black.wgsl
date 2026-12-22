@@ -1,9 +1,4 @@
 // @static-preview
-// 白底黑石水磨石预设参数（浅灰白水泥基底 + 黑白根/玄武岩密实骨料）
-const DIRT_AMOUNT: f32 = 0.48;
-const CRACK_AMOUNT: f32 = 0.28;
-const SEALER_STRENGTH: f32 = 0.22;
-
 // materials/terrazzo/_volume.wgsl — 统一 3D 体积水磨石核心引擎
 // 特性：
 //   - 三层级配真 3D 凸多面体碎石（大/中/小连续级配 + 质心排斥 + 幂平面隔离：零凹角啃切、零虚边、零拼图感）
@@ -235,16 +230,15 @@ fn material_surface(params: MaterialParams, ng: vec3<f32>, albedo: vec3<f32>, ro
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
 }
 // Nominal Voronoi cell pitch, not the diameter of the cut stone.
-// The 2D bake needs an integer number of cells at every grade.
-const TERRAZZO_REPEAT_M = 1.52;
-const TERRAZZO_VOLUME_M = TERRAZZO_REPEAT_M * 0.5;
+const TERRAZZO_VOLUME_M = 0.76;
+// Scale aggregate spacing independently of surface wear.
+const AGGREGATE_DENSITY = 2.0;
 
 fn aggregate_pitch_m(preset: i32) -> vec3<f32> {
-    switch preset {
-        case 1: { return TERRAZZO_REPEAT_M / vec3<f32>(80, 120, 196); }
-        case 2: { return TERRAZZO_REPEAT_M / vec3<f32>(76, 108, 180); }
-        default: { return TERRAZZO_REPEAT_M / vec3<f32>(76, 104, 176); }
-    }
+    var cells = vec3f(76, 104, 176);
+    if (preset == 1) { cells = vec3f(80, 120, 196); }
+    if (preset == 2) { cells = vec3f(76, 108, 180); }
+    return (2.0 * TERRAZZO_VOLUME_M) / (cells * AGGREGATE_DENSITY);
 }
 
 struct Terrazzo3DConfig {
@@ -894,8 +888,8 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     let min_guard = select(select(0.056, 0.054, is_gray_white), 0.042, tight_pack);
     let cl_min1 = select(select(0.18, 0.155, is_gray_white), 0.125, tight_pack);
     let cl_min2 = select(select(0.15, 0.135, is_gray_white), 0.105, tight_pack);
-    let cross_gap1 = select(select(0.0038, 0.0036, is_gray_white), 0.0026, tight_pack);
-    let cross_gap2 = select(select(0.0032, 0.0030, is_gray_white), 0.0022, tight_pack);
+    let cross_gap1 = select(select(0.0038, 0.0036, is_gray_white), 0.0026, tight_pack) / AGGREGATE_DENSITY;
+    let cross_gap2 = select(select(0.0032, 0.0030, is_gray_white), 0.0022, tight_pack) / AGGREGATE_DENSITY;
 
     let hit1 = voronoi_stone_layer_3d(p3 * s1, s1, cfg.dens1, sh1, sh_var, min_guard, seed1);
     let sd1_surf = surface_sd_3d(hit1.sd, hit1.edge_grad, ng);
@@ -1114,8 +1108,11 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
 
 fn terrazzo_surface(input: MaterialInput, params: MaterialParams, cfg: Terrazzo3DConfig) -> MaterialSurface {
     let coords = material_coords(input, params, TERRAZZO_VOLUME_M);
-    let ng = input.normal;
-    let s = eval_terrazzo_3d(coords.p, ng, cfg, coords.footprint);
+    let s = eval_terrazzo_3d(coords.p, input.normal, cfg, coords.footprint);
+    return finish_terrazzo(s, input.normal, params);
+}
+
+fn finish_terrazzo(s: SurfaceSample3D, ng: vec3f, params: MaterialParams) -> MaterialSurface {
     let delta = s.normal_delta - ng * dot(s.normal_delta, ng);
     let tangent = surface_tangent(ng, s.scratch_dir);
     let groove = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);
@@ -1127,27 +1124,135 @@ fn terrazzo_surface(input: MaterialInput, params: MaterialParams, cfg: Terrazzo3
     return surface;
 }
 
+fn stone_preset(id: i32) -> Terrazzo3DConfig {
+    switch id {
+        case 1: { // White binder, colored chips
+            return Terrazzo3DConfig(1, vec3f(0.84, 0.84, 0.80),
+                0.30, 0.14, 0.15, 0.58, 0.88, 0.85,
+                vec3f(0.56, 0.50, 0.41), vec3f(0.56, 0.50, 0.41),
+                0.42, 0.52, 0.72, 0.56);
+        }
+        case 2: { // White binder, black chips
+            return Terrazzo3DConfig(2, vec3f(0.56, 0.56, 0.545),
+                0.48, 0.28, 0.22, 0.68, 0.74, 0.46,
+                vec3f(0.25, 0.22, 0.18), vec3f(0.25, 0.22, 0.18),
+                0.50, 0.76, 0.88, 0.60);
+        }
+        default: { // Gray binder, white chips
+            return Terrazzo3DConfig(0, vec3f(0.34, 0.32, 0.30),
+                0.58, 0.45, 0.20, 0.62, 0.86, 0.56,
+                vec3f(0.10, 0.08, 0.06), vec3f(0.36, 0.30, 0.22),
+                0.62, 0.88, 0.92, 0.64);
+        }
+    }
+}
+struct BakeOutput {
+    @location(0) albedo_rough: vec4<f32>,
+    @location(1) normal_height: vec4<f32>,
+    @location(2) aniso_data: vec4<f32>,
+};
+
+@group(0) @binding(1) var stone_base: texture_2d<f32>;
+@group(0) @binding(2) var stone_sampler: sampler;
+@group(0) @binding(3) var stone_relief: texture_2d<f32>;
+@group(0) @binding(4) var stone_finish: texture_2d<f32>;
+
+// Bake only intrinsic surface data. Tint and normal strength remain draw parameters.
+fn bake_stone(input: MaterialInput, scale: f32, offset: vec3f, cfg: Terrazzo3DConfig) -> BakeOutput {
+    var params = default_material_params();
+    params.scale = scale;
+    params.offset = offset;
+    let s = terrazzo_surface(input, params, cfg);
+    return pack_stone(s, input.normal);
+}
+
+fn pack_stone(s: MaterialSurface, n: vec3f) -> BakeOutput {
+    let delta = s.normal - n;
+    return BakeOutput(vec4f(s.albedo, s.roughness),
+        vec4f((delta * 190.0 + 128.0) / 255.0, s.clearcoat),
+        vec4f((s.tangent * s.anisotropy * 300.0 + 128.0) / 255.0, s.clearcoat_roughness));
+}
+
+fn sample_stone(uv: vec2f, dx: vec2f, dy: vec2f) -> BakeOutput {
+    let base = textureSampleGrad(stone_base, stone_sampler, uv, dx, dy);
+    let relief = textureSampleGrad(stone_relief, stone_sampler, uv, dx, dy);
+    let finish = textureSampleGrad(stone_finish, stone_sampler, uv, dx, dy);
+    return BakeOutput(base, relief, finish);
+}
+
+fn unpack_stone(n: vec3f, params: MaterialParams, data: BakeOutput) -> MaterialSurface {
+    let base = data.albedo_rough;
+    let relief = data.normal_height;
+    let finish = data.aniso_data;
+    let normal = normalize(n + (relief.rgb * 255.0 - 128.0) / 190.0);
+    let tangent = (finish.rgb * 255.0 - 128.0) / 300.0;
+    var s = material_surface(params, n, base.rgb, base.a, normal, tangent);
+    s.anisotropy = length(tangent);
+    s.clearcoat = relief.a;
+    s.clearcoat_roughness = finish.a;
+    return s;
+}
+
+fn read_stone(n: vec3f, params: MaterialParams, uv: vec2f, dx: vec2f, dy: vec2f) -> MaterialSurface {
+    return unpack_stone(n, params, sample_stone(uv, dx, dy));
+}
+const SPHERE_RADIUS_M = 0.300;
+const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);
+
+override SURFACE_BOX: bool = false;
+override SURFACE_SCALE: f32 = 1.0;
+
+// Three axis columns, two sign rows. Extend the sphere into the gutters;
+// replicate the boundary on flat faces so filtering cannot cross atlas islands.
+const GRID = vec2f(3, 2);
+const SPAN = 0.92;
+
+fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
+    let cell = vec2f(uv.x, 1.0 - uv.y) * GRID;
+    let axis = min(u32(cell.x), 2u);
+    let side = select(-1.0, 1.0, cell.y >= 1.0);
+    let xy = (fract(cell) * 2.0 - 1.0) / SPAN;
+    let basis = select(vec3f(0), vec3f(1), vec3u(0, 1, 2) == vec3u(axis));
+    let face = basis * side;
+    let cube = face + basis.zxy * xy.x + basis.yzx * xy.y;
+    let n = select(normalize(cube), face, SURFACE_BOX);
+    let p = select(n * SPHERE_RADIUS_M, clamp(cube, vec3f(-1), vec3f(1)) * BOX_HALF_SIZE_M, SURFACE_BOX);
+    // Differentiate within a face, not across atlas discontinuities.
+    let step = 2.0 * fwidth(uv) * GRID / SPAN;
+    let a = basis.zxy * step.x;
+    let b = basis.yzx * step.y;
+    let dx = select((a - n * dot(n, a)) * SPHERE_RADIUS_M / length(cube), a * BOX_HALF_SIZE_M, SURFACE_BOX);
+    let dy = select((b - n * dot(n, b)) * SPHERE_RADIUS_M / length(cube), b * BOX_HALF_SIZE_M, SURFACE_BOX);
+    return bake_stone(MaterialInput(p, n, n, dx, dy, n), SURFACE_SCALE, vec3f(0), cfg);
+}
+
+fn atlas_gradient(dp: vec3f, cube: vec3f, axis: u32, den: f32) -> vec2f {
+    let dq = select((dp - cube * (sign(cube[axis]) * dp[axis])) / den, dp / BOX_HALF_SIZE_M, SURFACE_BOX);
+    let g = vec2f(dq[(axis + 1u) % 3u], dq[(axis + 2u) % 3u]) * (0.5 * SPAN);
+    return g / GRID * min(1.0, 0.015 / max(length(g), 1e-8));
+}
+
+fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
+    let n = abs(input.normal);
+    let axis = select(select(2u, 1u, n.y >= n.z), 0u, n.x >= max(n.y, n.z));
+    let den = max(abs(input.position[axis]), 1e-8);
+    let cube = select(input.position / den, input.position / BOX_HALF_SIZE_M, SURFACE_BOX);
+    let xy = vec2f(cube[(axis + 1u) % 3u], cube[(axis + 2u) % 3u]);
+    let cell = vec2f(f32(axis), select(0.0, 1.0, input.normal[axis] > 0.0));
+    let uv = (cell + 0.5 + xy * (0.5 * SPAN)) / GRID;
+    return read_stone(input.normal, params, uv, atlas_gradient(input.dx, cube, axis, den),
+        atlas_gradient(input.dy, cube, axis, den));
+}
+
 fn terrazzo_config() -> Terrazzo3DConfig {
-    return Terrazzo3DConfig(
-        2,                            // preset_id: white_black
-        vec3<f32>(0.56, 0.56, 0.545), // binder_srgb（浅灰白水泥基底）
-        DIRT_AMOUNT,
-        CRACK_AMOUNT,
-        SEALER_STRENGTH,
-        0.68, 0.74, 0.46,             // 密实黑石级配（逐颗随机 shrink 打破均缝，留足自然水泥缝）
-        vec3<f32>(0.25, 0.22, 0.18),  // dirt_binder_srgb
-        vec3<f32>(0.25, 0.22, 0.18),  // dirt_chip_srgb
-        0.50,                         // chip_porosity
-        0.76,                         // dirt_mix_w
-        0.88,                         // dirt_cap
-        0.60,                         // pit_dark
-    );
+    return stone_preset(2);
 }
 
 const MATERIAL_MODEL = MODEL_STONE;
 
-fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    return terrazzo_surface(input, params, terrazzo_config());
+@fragment
+fn fs_bake(@location(0) uv: vec2f) -> BakeOutput {
+    return bake_atlas(uv, terrazzo_config());
 }
 fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51;
@@ -1263,7 +1368,7 @@ fn eval_coated_ggx(
     return (base_brdf * cc_att + vec3<f32>(cc_spec)) * L_col * NdotL;
 }
 
-fn eval_terrazzo_pbr_2d(
+fn eval_floor_pbr(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
@@ -1773,9 +1878,7 @@ fn box_face(ro: vec3<f32>, v: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>,
     let w = saturate(vec3<f32>(0.5) + margin / max(width, vec3<f32>(1e-8)));
     hit.coverage = w[(i + 1u) % 3u] * w[(i + 2u) % 3u];
 
-    var n = vec3<f32>(0.0);
-    n[i] = side;
-    hit.normal = n;
+    hit.normal = select(vec3f(0), vec3f(side), vec3u(0, 1, 2) == vec3u(i));
     hit.position = clamp(q / den, -extent, extent);
     let t = gap / den;
     hit.dx = t * (v * (dx[i] / v[i]) - dx);
@@ -1796,8 +1899,6 @@ struct Uniforms {
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
-const SPHERE_RADIUS_M = 0.300;
-const BOX_HALF_SIZE_M = vec3<f32>(0.234, 0.216, 0.162);
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1817,11 +1918,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndc = in.uv * 2.0 - 1.0;
     let p = vec2<f32>(ndc.x * aspect, ndc.y);
 
-    let ro = vec3<f32>(0.0, 0.066, 0.825) * max(u.zoom, 0.45);
+    let box = (u.preview_flags & 1u) != 0u;
+    // Allow for the cube's space diagonal at any rotation.
+    let distance_m = SPHERE_RADIUS_M * select(2.75, 4.3, box);
+    let ro = vec3f(0.0, 0.08, 1.0) * distance_m * max(u.zoom, 0.45);
     let cw = normalize(-ro);
     let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
     let cv = cross(cu, cw);
-    let focal = 2.1;
+    let focal = 2.1 * min(aspect, 1.0);
     let rd = normalize(p.x * cu + p.y * cv + focal * cw);
 
     let rig = (u.preview_flags >> 8u) & 255u;
@@ -1841,8 +1945,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     params.scale = u.material_scale;
 
     var accum = vec4<f32>(0.0);
-    let box = (u.preview_flags & 1u) != 0u;
-    for (var i = 0u; i < select(1u, 3u, box); i++) {
+    // FXC needs a static bound to unroll indexed face access.
+    for (var i = 0u; i < 3u; i++) {
+        if (!box && i != 0u) { continue; }
         var input = base;
         var normal = sphere.normal;
         var coverage = sphere.coverage;

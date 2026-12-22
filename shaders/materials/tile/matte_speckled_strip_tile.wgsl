@@ -93,18 +93,6 @@ fn material_surface(params: MaterialParams, ng: vec3<f32>, albedo: vec3<f32>, ro
         clamp(roughness + params.roughness_bias, 0.01, 1.0), n, surface_tangent(n, tangent),
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
 }
-// =========================================================================
-// shaders/materials/tile/matte_speckled_strip_tile.wgsl
-// 哑光灰色通体麻点条形砖（外墙/楼梯间墙裙通体条砖）
-//
-// 物理制作过程：
-//   1. 干压/挤出细长条形通体坯体（~1:4 比例），直角微倒边，无亮面釉层
-//   2. 坯料混入天然黑色/深灰铁矿砂粒，烧结后呈双尺度不规则麻点与轻微晕边
-//   3. 表面具干爽哑光的细陶微粒肌理与轻微窑变批次色差
-//   4. 宽而粗的深凹灰水泥砂浆勾缝（含粗砂粒、抹缝起伏、砖边残余薄灰）
-//   5. 随球体旋转的切线基 (Tu, Tv) 与解析频率过滤，保证动态凹槽阴影与零摩尔纹
-// =========================================================================
-
 // core/noise.wgsl — 通用 2D/3D 哈希、连续噪声、周期无缝噪声与色彩转换
 
 fn dh_hash21(p: vec2<f32>) -> f32 {
@@ -234,6 +222,142 @@ fn fbm3(p: vec3<f32>) -> f32 {
 @group(0) @binding(3) var tile_normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var tile_aniso_tex: texture_2d<f32>;
 
+struct BakeOutput {
+    @location(0) albedo_rough: vec4<f32>,
+    @location(1) normal_height: vec4<f32>,
+    @location(2) aniso_data: vec4<f32>,
+};
+
+struct TileJoint {
+    grout_mask: f32,
+    bevel_slope: vec2<f32>,
+    bevel_ao: f32,
+    tile_id: vec2<f32>,
+    grout_u_x: f32,
+    grout_u_y: f32,
+    d_x: f32,
+    d_y: f32,
+    edge_smudge: f32,
+};
+
+// Round to whole cells per repeat so the mortar wraps across texture edges.
+fn mortar_noise(uv: vec2f, frequency: f32, seed: vec2f) -> f32 {
+    let cells = max(1.0, round(frequency));
+    return tile_noise(uv + seed / cells, cells) - 0.5;
+}
+
+fn mortar_pair(uv: vec2f, freq: f32, seed: vec4f) -> vec2f {
+    return vec2f(mortar_noise(uv, freq, seed.xy), mortar_noise(uv, freq, seed.zw));
+}
+
+struct TileConfig {
+    repeat_m: f32,
+    half_width: f32,
+    normal_scale: f32,
+    glazed: bool,
+};
+
+fn bake_tile(cfg: TileConfig, uv: vec2f, tj: TileJoint, color: vec3f, rough: f32, slope: vec2f, height: f32) -> BakeOutput {
+    var grout = vec2f(0.0);
+    var lip = vec2f(0.0);
+    var brightness = 1.0;
+    if (tj.grout_mask > 0.0) {
+        let m = cfg.repeat_m;
+        let asym = mortar_noise(uv, m * select(42.0, 48.0, cfg.glazed), vec2f(2.3, 8.7));
+        let prof = mortar_noise(uv, m * select(120.0, 135.0, cfg.glazed), vec2f(5.2, 11.8));
+        let depth = 0.5 + mortar_noise(uv, m * select(68.0, 76.0, cfg.glazed), vec2f(13.5, 1.9));
+        let offset = vec2f(asym, prof) * select(0.38, 0.42, cfg.glazed) + vec2f(prof, asym) * 0.16;
+        let u = clamp(vec2f(tj.grout_u_x, tj.grout_u_y) + offset, vec2f(-1), vec2f(1));
+
+        // Taper each wall through the crossing independently of the tile edge mask.
+        let d = vec2f(tj.d_x, tj.d_y) / cfg.half_width;
+        let relief = smoothstep(vec2f(0.55), vec2f(1.75), d.yx)
+                   * (1.0 - smoothstep(vec2f(0.60), vec2f(1.35), d));
+        let edge = smoothstep(vec2f(select(0.74, 0.72, cfg.glazed)), vec2f(1), abs(u));
+        let wall = -sin(u * 2.55) * (1.0 - edge * select(0.48, 0.55, cfg.glazed)) * relief;
+        lip = sign(u) * smoothstep(vec2f(0), vec2f(0.78), abs(u)) * relief * (0.72 + 0.50 * depth);
+
+        let coarse = mortar_pair(uv, m * select(145.0, 185.0, cfg.glazed), vec4f(4.7, 9.2, 15.1, 3.6));
+        let mid = mortar_pair(uv, m * select(280.0, 310.0, cfg.glazed), vec4f(7.3, 14.2, 21.4, 6.1));
+        let sand = mortar_pair(uv, m * select(520.0, 620.0, cfg.glazed), vec4f(3.1, 7.4, 19.2, 5.1));
+        let fine = mortar_pair(uv, m * select(1050.0, 1300.0, cfg.glazed), vec4f(11.3, 2.7, 6.8, 17.9));
+        if (cfg.glazed) {
+            grout = wall * (0.42 + 0.28 * depth) + coarse * 0.40 + mid * 0.28 + sand * 0.42 + fine * 0.28;
+            brightness += 0.045 * coarse.x + 0.08 * sand.x + 0.055 * fine.x;
+        } else {
+            // Sharpen the finest slopes only, not the mortar color.
+            let grain = fine * (1.5 - 2.0 * fine * fine);
+            grout = wall * (0.22 + 0.14 * depth) + coarse * 0.48 + mid * 0.36 + sand * 0.46 + grain * 0.30;
+            brightness += 0.08 * coarse.x + 0.11 * sand.x + 0.07 * fine.x;
+        }
+    }
+
+    // Premultiply before mip generation. Separate slopes preserve glaze precision.
+    // Encode signed values around byte 128 for an exactly flat neutral texel.
+    let packed = vec4f(grout, lip) * (tj.grout_mask * 100.0 / 255.0) + 128.0 / 255.0;
+    var out: BakeOutput;
+    out.albedo_rough = vec4f(color * mix(1.0, brightness, tj.grout_mask), rough);
+    out.normal_height = vec4f(slope * cfg.normal_scale * 0.5 + 0.5, packed.z, height);
+    out.aniso_data = vec4f(packed.xyw, 1.0 - tj.grout_mask);
+    return out;
+}
+
+struct TileSample {
+    base: vec4f,
+    slope: vec2f,
+    lip: vec2f,
+    mask: f32,
+};
+
+fn sample_tile(cfg: TileConfig, p: vec2f, dx: vec2f, dy: vec2f) -> TileSample {
+    let base = textureSampleGrad(tile_tex, tile_sampler, p, dx, dy);
+    let nh = textureSampleGrad(tile_normal_tex, tile_sampler, p, dx, dy);
+    let aux = textureSampleGrad(tile_aniso_tex, tile_sampler, p, dx, dy);
+    let grout = (vec4f(aux.xy, nh.z, aux.z) * 255.0 - 128.0) / 100.0;
+    let slope = (nh.xy * 2.0 - 1.0) / cfg.normal_scale + grout.xy;
+    return TileSample(base, slope, grout.zw, aux.a);
+}
+
+fn evaluate_tile(cfg: TileConfig, input: MaterialInput, params: MaterialParams) -> MaterialSurface {
+    let uv = material_coords(input, params, cfg.repeat_m);
+    let dx = uv.dx * select(0.8, 1.0, cfg.glazed);
+    let dy = uv.dy * select(0.8, 1.0, cfg.glazed);
+    let x = sample_tile(cfg, uv.p.zy, dx.zy, dy.zy);
+    let y = sample_tile(cfg, uv.p.xz, dx.xz, dy.xz);
+    let z = sample_tile(cfg, uv.p.xy, dx.xy, dy.xy);
+    let n = input.normal;
+    let w = pow(abs(n), vec3f(select(28.0, 10.0, cfg.glazed)));
+    let weights = w / (w.x + w.y + w.z);
+    let base = x.base * weights.x + y.base * weights.y + z.base * weights.z;
+    let mask = dot(vec3f(x.mask, y.mask, z.mask), weights);
+    let slope = plane_vector(x.slope, y.slope, z.slope, weights);
+    let normal = normalize(n + slope - n * dot(n, slope));
+    let tangent = surface_tangent(n, vec3f(1, 0, 0));
+    var surface = material_surface(params, n, base.rgb, base.a, normal, tangent);
+    surface.ao = mix(select(0.93, 0.89, cfg.glazed), 1.0, mask);
+    surface.specular_mask = mask;
+
+    // Only the incident direction and visibility fade depend on the current frame.
+    let lip = plane_vector(x.lip, y.lip, z.lip, weights);
+    let light = input.light - n * dot(n, input.light);
+    let view_aa = smoothstep(0.10, 0.28, dot(n, input.view));
+    let limit = select(0.005, 0.004, cfg.glazed);
+    let fade = view_aa * (1.0 - smoothstep(limit, limit * 3.0, uv.footprint));
+    surface.light_visibility = 1.0 - select(0.12, 0.24, cfg.glazed) * saturate(dot(lip, light)) * fade;
+    return surface;
+}
+// =========================================================================
+// shaders/materials/tile/matte_speckled_strip_tile.wgsl
+// 哑光灰色通体麻点条形砖（外墙/楼梯间墙裙通体条砖）
+//
+// 物理制作过程：
+//   1. 干压/挤出细长条形通体坯体（~1:4 比例），直角微倒边，无亮面釉层
+//   2. 坯料混入天然黑色/深灰铁矿砂粒，烧结后呈双尺度不规则麻点与轻微晕边
+//   3. 表面具干爽哑光的细陶微粒肌理与轻微窑变批次色差
+//   4. 宽而粗的深凹灰水泥砂浆勾缝（含粗砂粒、抹缝起伏、砖边残余薄灰）
+//   5. 烘焙砂浆坡度和砖唇方向，按实时光照计算遮挡
+// =========================================================================
+
 // ==========================================
 // 1. 周期无缝噪声与烧结铁矿麻点（Bake 阶段）
 // ==========================================
@@ -267,29 +391,11 @@ fn eval_speck_layer(uv: vec2<f32>, cells: f32, prob: f32, r_min: f32, r_max: f32
     return vec2<f32>(core * shade, halo * shade);
 }
 
-struct BakeOutput {
-    @location(0) albedo_rough: vec4<f32>,
-    @location(1) normal_height: vec4<f32>,
-    @location(2) aniso_data: vec4<f32>,
-};
-
 const TILE_COLS: f32 = 2.0;          // 无缝平铺横向砖数
 const TILE_ROWS: f32 = 8.0;          // 无缝平铺纵向砖数（1:4 比例条形砖）
 const TILE_PITCH_M = 0.240; // Center to center, including the joint.
 const GROUT_HALF_W = 0.007 * 0.5 / TILE_PITCH_M;
 const BEVEL_W = 0.002 / TILE_PITCH_M;
-
-struct TileJoint {
-    grout_mask: f32,
-    bevel_slope: vec2<f32>,
-    bevel_ao: f32,
-    tile_id: vec2<f32>,
-    grout_u_x: f32,
-    grout_u_y: f32,
-    d_x: f32,
-    d_y: f32,
-    edge_smudge: f32,
-};
 
 fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
@@ -422,143 +528,16 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let rough = mix(tile_rough, 0.95, tj.grout_mask);
     let final_h = mix(clamp(h, 0.0, 1.0), 0.04, tj.grout_mask);
 
-    var out: BakeOutput;
-    out.albedo_rough = vec4<f32>(albedo, rough);
-    out.normal_height = vec4<f32>(
-        clamp(nx * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        clamp(ny * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        1.0,
-        final_h
-    );
-    out.aniso_data = vec4<f32>(0.5, 1.0, 0.0, 1.0 - tj.grout_mask);
-    return out;
-}
-
-// ==========================================
-// 2. 统一单材质球影棚预览
-// ==========================================
-
-struct Material {
-    albedo: vec3<f32>,
-    roughness: f32,
-    normal_obj: vec3<f32>,
-    tile_mask: f32,
-};
-
-fn sample_tile_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> Material {
-    let w = pow(abs(n), vec3<f32>(28.0));
-    let weights = w / (w.x + w.y + w.z);
-
-    let ar = textureSampleGrad(tile_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let normal = projected_normal(tile_normal_tex, tile_sampler, p, dpx, dpy, n, weights, NORMAL_PACK_SCALE);
-    let ad = textureSampleGrad(tile_aniso_tex, tile_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(tile_aniso_tex, tile_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-
-    return Material(ar.rgb, ar.a, normal, ad.a);
+    let clay = mortar_pair(uv, 520.0 * TILE_CONFIG.repeat_m, vec4f(2.1, 9.4, 14.3, 3.8));
+    let slope = vec2f(nx, ny) + clay * 0.085 * (1.0 - tj.grout_mask);
+    return bake_tile(TILE_CONFIG, uv, tj, albedo, rough, slope, final_h);
 }
 
 const MATERIAL_MODEL = MODEL_MATTE;
+const TILE_CONFIG = TileConfig(TILE_PITCH_M * TILE_COLS, GROUT_HALF_W, NORMAL_PACK_SCALE, false);
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let Ng = input.normal;
-    let V = input.view;
-    let detail = material_coords(input, params, 1.0);
-    let P = detail.p;
-    let px_size = detail.footprint;
-    let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
-    let p_obj = uv.p;
-    let mat = sample_tile_3d(p_obj, Ng, uv.dx * 0.8, uv.dy * 0.8);
-
-    let T = surface_tangent(Ng, vec3<f32>(1, 0, 0));
-    let B = cross(Ng, T);
-    var N = normalize(mat.normal_obj);
-
-    let grout_w = 1.0 - mat.tile_mask;
-    var grout_albedo_detail: f32 = 1.0;
-    var lip_cast_shadow: f32 = 1.0;
-    let L1 = input.light;
-
-    // 实时细陶干爽微粒法线（正视清晰，远景/掠射角平滑衰减）
-    let view_aa = smoothstep(0.10, 0.28, max(dot(Ng, V), 0.0));
-    let w_clay = (1.0 - smoothstep(0.32, 0.92, px_size * 520.0)) * view_aa;
-    let cn1 = (noise3(P * 520.0 + vec3<f32>(2.1, 9.4, 5.7)) - 0.5) * w_clay;
-    let cn2 = (noise3(P * 520.0 + vec3<f32>(14.3, 3.8, 11.2)) - 0.5) * w_clay;
-    N = normalize(N + (T * cn1 + B * cn2) * 0.085 * mat.tile_mask);
-
-    if (grout_w > 0.02) {
-        let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
-        let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
-        let uv_dom = select(select(p_obj.xy, p_obj.xz, is_y), p_obj.zy, is_x);
-        let obj_u = select(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), is_y), vec3<f32>(0.0, 0.0, 1.0), is_x);
-        let obj_v = select(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), is_y), vec3<f32>(0.0, 1.0, 0.0), is_x);
-
-        let axis_u_w = obj_u;
-        let axis_v_w = obj_v;
-        let Tu = normalize((axis_u_w - Ng * dot(axis_u_w, Ng)) + vec3<f32>(1e-6));
-        let Tv = normalize((axis_v_w - Ng * dot(axis_v_w, Ng)) + vec3<f32>(1e-6));
-
-        let fw = abs(uv.dx) + abs(uv.dy);
-        let tj_r = eval_tile_joint(uv_dom, select(select(fw.xy, fw.xz, is_y), fw.zy, is_x));
-        let g_asym = noise3(P * 42.0 + vec3<f32>(2.3, 8.7, 4.1));
-        let g_depth = noise3(P * 68.0 + vec3<f32>(13.5, 1.9, 6.4));
-        let g_prof = noise3(P * 120.0 + vec3<f32>(5.2, 11.8, 3.3));
-        let u_x_irr = clamp(tj_r.grout_u_x + (g_asym - 0.5) * 0.38 + (g_prof - 0.5) * 0.16, -1.0, 1.0);
-        let u_y_irr = clamp(tj_r.grout_u_y + (g_prof - 0.5) * 0.38 + (g_asym - 0.5) * 0.16, -1.0, 1.0);
-
-        let w_wall = (1.0 - smoothstep(0.0050, 0.015, uv.footprint)) * view_aa;
-        let w_gm1 = (1.0 - smoothstep(0.38, 1.05, px_size * 145.0)) * view_aa;
-        let w_gm3 = (1.0 - smoothstep(0.35, 0.98, px_size * 280.0)) * view_aa;
-        let w_gn1 = (1.0 - smoothstep(0.34, 0.95, px_size * 520.0)) * view_aa;
-        let w_gn2 = (1.0 - smoothstep(0.30, 0.88, px_size * 1050.0)) * view_aa;
-
-        // 浅凹柔和的灰水泥槽坡度（不过深、不过陡）
-        let wall_amp = (0.22 + 0.14 * g_depth) * w_wall;
-        let s_x = sin(abs(u_x_irr) * 2.55) * mix(1.0, 0.52, smoothstep(0.74, 1.0, abs(u_x_irr)));
-        let s_y = sin(abs(u_y_irr) * 2.55) * mix(1.0, 0.52, smoothstep(0.74, 1.0, abs(u_y_irr)));
-        // Taper relief across the whole junction, independently of the sharp tile mask.
-        let d = vec2<f32>(tj_r.d_x, tj_r.d_y) / GROUT_HALF_W;
-        let relief = smoothstep(vec2<f32>(0.55), vec2<f32>(1.75), d.yx)
-                   * (1.0 - smoothstep(vec2<f32>(0.60), vec2<f32>(1.35), d));
-        let wall_x = -sign(u_x_irr) * s_x * wall_amp * relief.x;
-        let wall_y = -sign(u_y_irr) * s_y * wall_amp * relief.y;
-
-        // 粗砂水泥砂浆三层起伏
-        let gm1 = (noise3(P * 145.0 + vec3<f32>(4.7, 9.2, 2.5)) - 0.5) * w_gm1;
-        let gm2 = (noise3(P * 145.0 + vec3<f32>(15.1, 3.6, 11.8)) - 0.5) * w_gm1;
-        let gm3 = (noise3(P * 280.0 + vec3<f32>(7.3, 14.2, 8.9)) - 0.5) * w_gm3;
-        let gm4 = (noise3(P * 280.0 + vec3<f32>(21.4, 6.1, 1.7)) - 0.5) * w_gm3;
-        let gn1 = (noise3(P * 520.0 + vec3<f32>(3.1, 7.4, 1.9)) - 0.5) * w_gn1;
-        let gn2 = (noise3(P * 1050.0 + vec3<f32>(11.3, 2.7, 9.5)) - 0.5) * w_gn2;
-        let gn3 = (noise3(P * 520.0 + vec3<f32>(19.2, 5.1, 14.3)) - 0.5) * w_gn1;
-        let gn4 = (noise3(P * 1050.0 + vec3<f32>(6.8, 17.9, 4.2)) - 0.5) * w_gn2;
-
-        // Sharpen only the finest normal slopes, keeping the original albedo and peak tilt.
-        let fine = vec2<f32>(gn2, gn4);
-        let grain = fine * (1.5 - 2.0 * fine * fine);
-        let gx_g = wall_x + gm1 * 0.48 + gm3 * 0.36 + gn1 * 0.46 + grain.x * 0.30;
-        let gy_g = wall_y + gm2 * 0.48 + gm4 * 0.36 + gn3 * 0.46 + grain.y * 0.30;
-        let grout_n_w = normalize(Ng + Tu * gx_g + Tv * gy_g);
-        N = normalize(mix(N, grout_n_w, grout_w));
-
-        grout_albedo_detail = mix(1.0, 1.0 + 0.08 * gm1 + 0.11 * gn1 + 0.07 * gn2, grout_w);
-
-        // 随球体旋转的真实砖唇遮挡阴影
-        let l_u = dot(L1, Tu);
-        let l_v = dot(L1, Tv);
-        let occ_x = smoothstep(-0.20, 0.78, u_x_irr * sign(l_u)) * abs(l_u) * relief.x;
-        let occ_y = smoothstep(-0.20, 0.78, u_y_irr * sign(l_v)) * abs(l_v) * relief.y;
-        let occ = clamp(max(occ_x, occ_y) * (0.72 + 0.50 * g_depth), 0.0, 1.0) * w_wall;
-        lip_cast_shadow = mix(1.0, 1.0 - 0.12 * occ, grout_w);
-    }
-    var surface = material_surface(params, Ng, mat.albedo, mat.roughness, N, T);
-    surface.albedo *= grout_albedo_detail;
-    surface.ao = mix(1.0, 0.93, grout_w);
-    surface.specular_mask = 1.0 - grout_w;
-    surface.light_visibility = lip_cast_shadow;
-    return surface;
+    return evaluate_tile(TILE_CONFIG, input, params);
 }
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -678,7 +657,7 @@ fn eval_coated_ggx(
     return (base_brdf * cc_att + vec3<f32>(cc_spec)) * L_col * NdotL;
 }
 
-fn eval_terrazzo_pbr_2d(
+fn eval_floor_pbr(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
@@ -1188,9 +1167,7 @@ fn box_face(ro: vec3<f32>, v: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>,
     let w = saturate(vec3<f32>(0.5) + margin / max(width, vec3<f32>(1e-8)));
     hit.coverage = w[(i + 1u) % 3u] * w[(i + 2u) % 3u];
 
-    var n = vec3<f32>(0.0);
-    n[i] = side;
-    hit.normal = n;
+    hit.normal = select(vec3f(0), vec3f(side), vec3u(0, 1, 2) == vec3u(i));
     hit.position = clamp(q / den, -extent, extent);
     let t = gap / den;
     hit.dx = t * (v * (dx[i] / v[i]) - dx);
@@ -1212,7 +1189,7 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
 const SPHERE_RADIUS_M = 0.300;
-const BOX_HALF_SIZE_M = vec3<f32>(0.234, 0.216, 0.162);
+const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1232,11 +1209,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndc = in.uv * 2.0 - 1.0;
     let p = vec2<f32>(ndc.x * aspect, ndc.y);
 
-    let ro = vec3<f32>(0.0, 0.066, 0.825) * max(u.zoom, 0.45);
+    let box = (u.preview_flags & 1u) != 0u;
+    // Allow for the cube's space diagonal at any rotation.
+    let distance_m = SPHERE_RADIUS_M * select(2.75, 4.3, box);
+    let ro = vec3f(0.0, 0.08, 1.0) * distance_m * max(u.zoom, 0.45);
     let cw = normalize(-ro);
     let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
     let cv = cross(cu, cw);
-    let focal = 2.1;
+    let focal = 2.1 * min(aspect, 1.0);
     let rd = normalize(p.x * cu + p.y * cv + focal * cw);
 
     let rig = (u.preview_flags >> 8u) & 255u;
@@ -1256,8 +1236,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     params.scale = u.material_scale;
 
     var accum = vec4<f32>(0.0);
-    let box = (u.preview_flags & 1u) != 0u;
-    for (var i = 0u; i < select(1u, 3u, box); i++) {
+    // FXC needs a static bound to unroll indexed face access.
+    for (var i = 0u; i < 3u; i++) {
+        if (!box && i != 0u) { continue; }
         var input = base;
         var normal = sphere.normal;
         var coverage = sphere.coverage;
