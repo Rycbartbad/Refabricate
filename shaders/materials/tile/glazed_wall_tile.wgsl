@@ -28,7 +28,7 @@ fn surface_tangent(n: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     return normalize(select(cross(axis, n), tangent, dot(tangent, tangent) > 1e-8));
 }
 
-// All directions and position derivatives are in the same object space.
+// Object space after applying model scale: position in m, dx/dy in m per pixel.
 struct MaterialInput {
     position: vec3<f32>,
     normal: vec3<f32>,
@@ -39,8 +39,8 @@ struct MaterialInput {
 };
 
 struct MaterialParams {
-    scale: f32,
-    offset: vec3<f32>,
+    scale: f32,          // Dimensionless density multiplier (1 = nominal size).
+    offset: vec3<f32>,   // Translation in material meters, after scaling.
     tint: vec3<f32>,
     roughness_bias: f32,
     normal_strength: f32,
@@ -48,6 +48,22 @@ struct MaterialParams {
 
 fn default_material_params() -> MaterialParams {
     return MaterialParams(1.0, vec3<f32>(0), vec3<f32>(1), 0.0, 1.0);
+}
+
+// One domain for baked UVs, analytic detail and their filtering footprints.
+struct MaterialCoords {
+    p: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    footprint: f32,
+};
+
+fn material_coords(input: MaterialInput, params: MaterialParams, period_m: f32) -> MaterialCoords {
+    let density = max(params.scale, 0.0001);
+    let p = (input.position * density + params.offset) / period_m;
+    let dx = input.dx * (density / period_m);
+    let dy = input.dy * (density / period_m);
+    return MaterialCoords(p, dx, dy, max(length(dx), length(dy)));
 }
 
 // Call before branching on visibility. Ray tracers may pass explicit gradients instead.
@@ -278,8 +294,9 @@ struct BakeOutput {
 
 const TILE_COLS: f32 = 3.0;          // 无缝平铺横向砖数（整数）
 const TILE_ROWS: f32 = 6.0;          // 无缝平铺纵向砖数（经典 2:1 长条墙砖）
-const GROUT_HALF_W: f32 = 0.0058;    // 填缝半宽（更纤细真实的墙砖砖缝）
-const BEVEL_W: f32 = 0.018;          // 砖边施釉圆润微倒角宽度
+const TILE_PITCH_M = 0.300; // Center to center, including the joint.
+const GROUT_HALF_W = 0.003 * 0.5 / TILE_PITCH_M;
+const BEVEL_W = 0.005 / TILE_PITCH_M;
 
 struct TileJoint {
     grout_mask: f32,
@@ -295,7 +312,7 @@ struct TileJoint {
     edge_smudge: f32,  // 擦缝海绵残留在砖边微倒角处的薄砂浆雾
 };
 
-fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
+fn eval_tile_joint(uv: vec2<f32>, footprint: vec2<f32>) -> TileJoint {
     let g = uv * vec2<f32>(TILE_COLS, TILE_ROWS);
     let id_x = floor(g.x) - TILE_COLS * floor(floor(g.x) / TILE_COLS);
     let id_y = floor(g.y) - TILE_ROWS * floor(floor(g.y) / TILE_ROWS);
@@ -314,8 +331,10 @@ fn eval_tile_joint(uv: vec2<f32>) -> TileJoint {
     let d_y = max(d_y_raw + j_y, 0.0);
     let d_min = min(d_x, d_y);
 
-    let in_gx = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_x);
-    let in_gy = 1.0 - smoothstep(GROUT_HALF_W - 0.0013, GROUT_HALF_W + 0.0013, d_y);
+    // One texel of coverage at bake time; one projected pixel for live relief.
+    let width = max(footprint * TILE_COLS, vec2<f32>(1e-6));
+    let in_gx = saturate(0.5 + (GROUT_HALF_W - d_x) / width.x);
+    let in_gy = saturate(0.5 + (GROUT_HALF_W - d_y) / width.y);
     let grout_mask = max(in_gx, in_gy);
 
     // 连续平滑倒角（按 X/Y 各自距离独立计算再相加，彻底消除十字路口 45° 硬折缝与重叠）
@@ -353,7 +372,7 @@ const NORMAL_PACK_SCALE: f32 = 16.0; // 放大 16 倍存入 8-bit 法线贴图�
 @fragment
 fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let h = glaze_height(uv);
-    let tj = eval_tile_joint(uv);
+    let tj = eval_tile_joint(uv, fwidth(uv));
 
     // 单砖随机微倾（轻微且自然，避免相邻瓷砖反光错位过猛）
     let tilt_rnd = dh_hash22(tj.tile_id + vec2<f32>(11.7, 29.3)) - 0.5;
@@ -500,17 +519,14 @@ fn eval_straight_scratch(uv: vec2<f32>, cells: f32, prob: f32, seed: vec2<f32>) 
 const MATERIAL_MODEL = MODEL_GLAZE;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
     let V = input.view;
-    let P = input.position * scale + params.offset;
-    let tile = 0.65;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-    let px_size = max(length(input.dx), length(input.dy)) * scale;
-
-    let mat = sample_tile_3d(p_obj, Ng, dpx, dpy);
+    let detail = material_coords(input, params, 1.0);
+    let P = detail.p;
+    let px_size = detail.footprint;
+    let uv = material_coords(input, params, TILE_PITCH_M * TILE_COLS);
+    let p_obj = uv.p;
+    let mat = sample_tile_3d(p_obj, Ng, uv.dx * 0.8, uv.dy * 0.8);
 
     let is_x = abs(Ng.x) >= abs(Ng.y) && abs(Ng.x) >= abs(Ng.z);
     let is_y = !is_x && abs(Ng.y) >= abs(Ng.z);
@@ -531,7 +547,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     var lip_cast_shadow: f32 = 1.0;
     let L1 = input.light;
     if (grout_w > 0.02) {
-        let tj_r = eval_tile_joint(uv_dom);
+        let fw = abs(uv.dx) + abs(uv.dy);
+        let tj_r = eval_tile_joint(uv_dom, select(select(fw.xy, fw.xz, is_y), fw.zy, is_x));
         // 非对称有机凹槽截面：边缘平缓收口、中段坡度饱满（层次分明而非陡崖或平板）
         let g_asym = noise3(P * 48.0 + vec3<f32>(2.3, 8.7, 4.1));
         let g_depth = noise3(P * 76.0 + vec3<f32>(13.5, 1.9, 6.4));
@@ -541,7 +558,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
 
         // 解析频率过滤 + 掠射角抗锯齿衰减（正视保留清晰砂粒质感，仅在远景与边缘抑制摩尔纹）
         let view_aa = smoothstep(0.10, 0.28, max(dot(Ng, V), 0.0));
-        let w_wall = (1.0 - smoothstep(0.0040, 0.012, px_size * tile)) * view_aa;
+        let w_wall = (1.0 - smoothstep(0.0040, 0.012, uv.footprint)) * view_aa;
         let w_gm1 = (1.0 - smoothstep(0.38, 1.05, px_size * 185.0)) * view_aa;
         let w_gm3 = (1.0 - smoothstep(0.35, 0.98, px_size * 310.0)) * view_aa;
         let w_gn1 = (1.0 - smoothstep(0.35, 0.95, px_size * 620.0)) * view_aa;
@@ -681,7 +698,7 @@ fn eval_aniso_ggx(
 }
 
 // 能量守恒双层各向异性 GGX（修正 F90=1.0、修正垂直划痕展宽 ab > at、叠加石材封釉 Clearcoat）
-fn eval_terrazzo_direct_pbr(
+fn eval_coated_ggx(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
@@ -692,7 +709,8 @@ fn eval_terrazzo_direct_pbr(
     rough: f32,
     aniso: f32,
     clearcoat: f32,
-    cc_rough: f32
+    cc_rough: f32,
+    specular_weight: f32
 ) -> vec3<f32> {
     let L = normalize(L_dir);
     let H = normalize(L + V);
@@ -724,7 +742,7 @@ fn eval_terrazzo_direct_pbr(
     let g_v = NdotV / (NdotV * (1.0 - k) + k);
     let vis = (g_l * g_v) / max(4.0 * NdotL * NdotV, 0.001);
 
-    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis);
+    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis * specular_weight);
 
     // 顶层薄固化剂 / 打蜡 Clearcoat
     var cc_spec: f32 = 0.0;
@@ -981,13 +999,13 @@ fn shade_stone(scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
     let T_s = s.tangent;
     let B_s = cross(N, T_s);
     let key_dir = studio_key(MODEL_STONE);
-    var shaded = eval_terrazzo_direct_pbr(
+    var shaded = eval_coated_ggx(
         N, T_s, B_s, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
-    shaded += eval_terrazzo_direct_pbr(
+    shaded += eval_coated_ggx(
         N, T_s, B_s, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
 
     // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
@@ -1183,7 +1201,24 @@ fn studio_key(model: u32) -> vec3<f32> {
     }
 }
 
-fn studio_shade(model: u32, scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
+fn preview_key(rig: u32, model: u32) -> vec3<f32> {
+    if (rig == 1u) { return normalize(vec3<f32>(0.35, 0.50, 1.0)); }
+    if (rig == 2u) { return normalize(vec3<f32>(-1.0, 0.20, 0.12)); }
+    return studio_key(model);
+}
+
+fn preview_shade(rig: u32, model: u32, scene: StudioHit, s: MaterialSurface, key: vec3<f32>) -> vec3<f32> {
+    // Matched white lights: only the angle changes between the reference rigs.
+    if (rig != 0u) {
+        let N = s.normal;
+        let T = s.tangent;
+        let direct = eval_coated_ggx(N, T, cross(N, T), scene.view, key, vec3<f32>(2.4),
+            s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness,
+            s.specular_mask * s.specular_ao);
+        let ambient = s.albedo * (0.16 * s.ao);
+        let sheen = s.sheen * 0.22 * pow(1.0 - saturate(dot(N, scene.view)), 3.0) * saturate(dot(N, key));
+        return ambient + (direct + sheen) * s.light_visibility;
+    }
     switch model {
         case MODEL_FABRIC: { return shade_fabric(scene, s); }
         case MODEL_PAINT: { return shade_paint(scene, s); }
@@ -1198,13 +1233,13 @@ struct SphereHit {
     coverage: f32,
 };
 
-// Unit sphere at the origin, with a camera aimed at its center.
-fn sphere_hit(ro: vec3<f32>, rd: vec3<f32>, p: vec2<f32>, focal: f32, height: f32) -> SphereHit {
+// Sphere at the origin, with a camera aimed at its center.
+fn sphere_hit(ro: vec3<f32>, rd: vec3<f32>, p: vec2<f32>, focal: f32, height: f32, radius_m: f32) -> SphereHit {
     let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
+    let c = dot(ro, ro) - radius_m * radius_m;
     let disc = b * b - c;
-    // Project the unit sphere and extend the tangent normal across the outer half pixel.
-    let edge_px = (focal / sqrt(c) - length(p)) * (0.5 * height);
+    // Extend the tangent normal across the outer half pixel.
+    let edge_px = (focal * radius_m / sqrt(c) - length(p)) * (0.5 * height);
     let coverage = clamp(0.5 + edge_px, 0.0, 1.0);
     let t = -b - sqrt(max(disc, 0.0));
     let pos = ro + rd * t;
@@ -1253,11 +1288,14 @@ struct Uniforms {
     mouse: vec4<f32>,
     frame: u32,
     zoom: f32,
-    geometry: u32,
+    preview_flags: u32, // Bit 0: box. Bits 8-15: light rig. Bits 16-23: inspection channel.
     material_scale: f32,
     quat: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+
+const SPHERE_RADIUS_M = 0.300;
+const BOX_HALF_SIZE_M = vec3<f32>(0.234, 0.216, 0.162);
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1277,45 +1315,58 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndc = in.uv * 2.0 - 1.0;
     let p = vec2<f32>(ndc.x * aspect, ndc.y);
 
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
+    let ro = vec3<f32>(0.0, 0.066, 0.825) * max(u.zoom, 0.45);
     let cw = normalize(-ro);
     let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
     let cv = cross(cu, cw);
     let focal = 2.1;
     let rd = normalize(p.x * cu + p.y * cv + focal * cw);
 
-    let background = studio_background(p, ro, rd);
-    let sphere = sphere_hit(ro, rd, p, focal, u.resolution.y);
+    let rig = (u.preview_flags >> 8u) & 255u;
+    let channel = (u.preview_flags >> 16u) & 255u;
+    let background = studio_background(p, ro / SPHERE_RADIUS_M, rd);
+    let sphere = sphere_hit(ro, rd, p, focal, u.resolution.y, SPHERE_RADIUS_M);
     let n = normalize(quat_rotate(u.quat, sphere.normal));
     let v = quat_rotate(u.quat, -rd);
-    let light = quat_rotate(u.quat, studio_key(MATERIAL_MODEL));
+    let key = preview_key(rig, MATERIAL_MODEL);
+    let light = quat_rotate(u.quat, key);
     let origin = quat_rotate(u.quat, ro);
     let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
-    let base = material_input(n, n, v, light);
+    let base = material_input(n * SPHERE_RADIUS_M, n, v, light);
     let dx = dpdx(base.view);
     let dy = dpdy(base.view);
     var params = default_material_params();
     params.scale = u.material_scale;
 
     var accum = vec4<f32>(0.0);
-    let box = u.geometry == 1u;
+    let box = (u.preview_flags & 1u) != 0u;
     for (var i = 0u; i < select(1u, 3u, box); i++) {
         var input = base;
         var normal = sphere.normal;
         var coverage = sphere.coverage;
         if (box) {
-            let face = box_face(origin, base.view, dx, dy, vec3<f32>(0.78, 0.72, 0.54), i);
+            let face = box_face(origin, base.view, dx, dy, BOX_HALF_SIZE_M, i);
             coverage = face.coverage;
             normal = quat_rotate(q_inv, face.normal);
             input = MaterialInput(face.position, face.normal, base.view, face.dx, face.dy, base.light);
         }
         if (coverage <= 0.0) { continue; }
         var s = evaluate_material(input, params);
+        // Inspection buffers are raw object-space data; exclude partially covered pixels.
+        if (channel != 0u) {
+            if (coverage < 1.0) { continue; }
+            switch channel {
+                case 1u: { return vec4<f32>(s.albedo, s.roughness); }
+                case 2u: { return vec4<f32>(s.normal * 0.5 + 0.5, s.specular_mask); }
+                default: { return vec4<f32>(input.position + 0.5, 1.0); }
+            }
+        }
         s.normal = normalize(quat_rotate(q_inv, s.normal));
         s.tangent = normalize(quat_rotate(q_inv, s.tangent));
-        let lit = studio_shade(MATERIAL_MODEL, StudioHit(normal, -rd), s);
+        let lit = preview_shade(rig, MATERIAL_MODEL, StudioHit(normal, -rd), s, key);
         accum += vec4<f32>(aces_tonemap(lit), 1.0) * coverage;
     }
+    if (channel != 0u) { return vec4<f32>(0.0); }
     let rgb = accum.rgb + aces_tonemap(background) * max(1.0 - accum.a, 0.0);
     return vec4<f32>(rgb / max(1.0, accum.a), 1.0);
 }

@@ -28,7 +28,7 @@ fn surface_tangent(n: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     return normalize(select(cross(axis, n), tangent, dot(tangent, tangent) > 1e-8));
 }
 
-// All directions and position derivatives are in the same object space.
+// Object space after applying model scale: position in m, dx/dy in m per pixel.
 struct MaterialInput {
     position: vec3<f32>,
     normal: vec3<f32>,
@@ -39,8 +39,8 @@ struct MaterialInput {
 };
 
 struct MaterialParams {
-    scale: f32,
-    offset: vec3<f32>,
+    scale: f32,          // Dimensionless density multiplier (1 = nominal size).
+    offset: vec3<f32>,   // Translation in material meters, after scaling.
     tint: vec3<f32>,
     roughness_bias: f32,
     normal_strength: f32,
@@ -48,6 +48,22 @@ struct MaterialParams {
 
 fn default_material_params() -> MaterialParams {
     return MaterialParams(1.0, vec3<f32>(0), vec3<f32>(1), 0.0, 1.0);
+}
+
+// One domain for baked UVs, analytic detail and their filtering footprints.
+struct MaterialCoords {
+    p: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    footprint: f32,
+};
+
+fn material_coords(input: MaterialInput, params: MaterialParams, period_m: f32) -> MaterialCoords {
+    let density = max(params.scale, 0.0001);
+    let p = (input.position * density + params.offset) / period_m;
+    let dx = input.dx * (density / period_m);
+    let dy = input.dy * (density / period_m);
+    return MaterialCoords(p, dx, dy, max(length(dx), length(dy)));
 }
 
 // Call before branching on visibility. Ray tracers may pass explicit gradients instead.
@@ -225,6 +241,7 @@ fn fbm3(p: vec3<f32>) -> f32 {
 
 const WALES: f32 = 96.0;    // 纵行数量（每线圈 ~21px，保证 2048 贴图锐利清晰）
 const COURSES: f32 = 96.0;  // 横列数量（整数保证无缝平铺）
+const STITCH_PITCH_M = 0.001;
 
 // 计算点到线段的最短距离与切线参数，用于构造真实 V 字针织线圈臂
 struct SegHit {
@@ -431,15 +448,10 @@ fn sample_cloth_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
 const MATERIAL_MODEL = MODEL_FABRIC;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let scale = max(params.scale, 0.0001);
     let Ng = input.normal;
-    let P = input.position * scale + params.offset;
-    let tile = 2.45;
-    let p_obj = P * tile;
-    let dpx = input.dx * (scale * tile);
-    let dpy = input.dy * (scale * tile);
-
-    var mat = sample_cloth_3d(p_obj, Ng, dpx, dpy);
+    let uv = material_coords(input, params, STITCH_PITCH_M * WALES);
+    var mat = sample_cloth_3d(uv.p, Ng, uv.dx, uv.dy);
+    let P = material_coords(input, params, 0.24).p;
 
     // 非周期 3D 物体空间的大尺度自然摩擦磨损与细密静电浮尘
     let wear3 = fbm3(P * 2.1 + vec3<f32>(4.7, 12.1, 2.3));
@@ -526,7 +538,7 @@ fn eval_aniso_ggx(
 }
 
 // 能量守恒双层各向异性 GGX（修正 F90=1.0、修正垂直划痕展宽 ab > at、叠加石材封釉 Clearcoat）
-fn eval_terrazzo_direct_pbr(
+fn eval_coated_ggx(
     N: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
@@ -537,7 +549,8 @@ fn eval_terrazzo_direct_pbr(
     rough: f32,
     aniso: f32,
     clearcoat: f32,
-    cc_rough: f32
+    cc_rough: f32,
+    specular_weight: f32
 ) -> vec3<f32> {
     let L = normalize(L_dir);
     let H = normalize(L + V);
@@ -569,7 +582,7 @@ fn eval_terrazzo_direct_pbr(
     let g_v = NdotV / (NdotV * (1.0 - k) + k);
     let vis = (g_l * g_v) / max(4.0 * NdotL * NdotV, 0.001);
 
-    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis);
+    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis * specular_weight);
 
     // 顶层薄固化剂 / 打蜡 Clearcoat
     var cc_spec: f32 = 0.0;
@@ -826,13 +839,13 @@ fn shade_stone(scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
     let T_s = s.tangent;
     let B_s = cross(N, T_s);
     let key_dir = studio_key(MODEL_STONE);
-    var shaded = eval_terrazzo_direct_pbr(
+    var shaded = eval_coated_ggx(
         N, T_s, B_s, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
-    shaded += eval_terrazzo_direct_pbr(
+    shaded += eval_coated_ggx(
         N, T_s, B_s, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
-        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness
+        s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness, 1.0
     );
 
     // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
@@ -1028,7 +1041,24 @@ fn studio_key(model: u32) -> vec3<f32> {
     }
 }
 
-fn studio_shade(model: u32, scene: StudioHit, s: MaterialSurface) -> vec3<f32> {
+fn preview_key(rig: u32, model: u32) -> vec3<f32> {
+    if (rig == 1u) { return normalize(vec3<f32>(0.35, 0.50, 1.0)); }
+    if (rig == 2u) { return normalize(vec3<f32>(-1.0, 0.20, 0.12)); }
+    return studio_key(model);
+}
+
+fn preview_shade(rig: u32, model: u32, scene: StudioHit, s: MaterialSurface, key: vec3<f32>) -> vec3<f32> {
+    // Matched white lights: only the angle changes between the reference rigs.
+    if (rig != 0u) {
+        let N = s.normal;
+        let T = s.tangent;
+        let direct = eval_coated_ggx(N, T, cross(N, T), scene.view, key, vec3<f32>(2.4),
+            s.albedo, s.roughness, s.anisotropy, s.clearcoat, s.clearcoat_roughness,
+            s.specular_mask * s.specular_ao);
+        let ambient = s.albedo * (0.16 * s.ao);
+        let sheen = s.sheen * 0.22 * pow(1.0 - saturate(dot(N, scene.view)), 3.0) * saturate(dot(N, key));
+        return ambient + (direct + sheen) * s.light_visibility;
+    }
     switch model {
         case MODEL_FABRIC: { return shade_fabric(scene, s); }
         case MODEL_PAINT: { return shade_paint(scene, s); }
@@ -1043,13 +1073,13 @@ struct SphereHit {
     coverage: f32,
 };
 
-// Unit sphere at the origin, with a camera aimed at its center.
-fn sphere_hit(ro: vec3<f32>, rd: vec3<f32>, p: vec2<f32>, focal: f32, height: f32) -> SphereHit {
+// Sphere at the origin, with a camera aimed at its center.
+fn sphere_hit(ro: vec3<f32>, rd: vec3<f32>, p: vec2<f32>, focal: f32, height: f32, radius_m: f32) -> SphereHit {
     let b = dot(ro, rd);
-    let c = dot(ro, ro) - 1.0;
+    let c = dot(ro, ro) - radius_m * radius_m;
     let disc = b * b - c;
-    // Project the unit sphere and extend the tangent normal across the outer half pixel.
-    let edge_px = (focal / sqrt(c) - length(p)) * (0.5 * height);
+    // Extend the tangent normal across the outer half pixel.
+    let edge_px = (focal * radius_m / sqrt(c) - length(p)) * (0.5 * height);
     let coverage = clamp(0.5 + edge_px, 0.0, 1.0);
     let t = -b - sqrt(max(disc, 0.0));
     let pos = ro + rd * t;
@@ -1098,11 +1128,14 @@ struct Uniforms {
     mouse: vec4<f32>,
     frame: u32,
     zoom: f32,
-    geometry: u32,
+    preview_flags: u32, // Bit 0: box. Bits 8-15: light rig. Bits 16-23: inspection channel.
     material_scale: f32,
     quat: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+
+const SPHERE_RADIUS_M = 0.300;
+const BOX_HALF_SIZE_M = vec3<f32>(0.234, 0.216, 0.162);
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1122,45 +1155,58 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndc = in.uv * 2.0 - 1.0;
     let p = vec2<f32>(ndc.x * aspect, ndc.y);
 
-    let ro = vec3<f32>(0.0, 0.22, 2.75) * max(u.zoom, 0.45);
+    let ro = vec3<f32>(0.0, 0.066, 0.825) * max(u.zoom, 0.45);
     let cw = normalize(-ro);
     let cu = normalize(cross(cw, vec3<f32>(0.0, 1.0, 0.0)));
     let cv = cross(cu, cw);
     let focal = 2.1;
     let rd = normalize(p.x * cu + p.y * cv + focal * cw);
 
-    let background = studio_background(p, ro, rd);
-    let sphere = sphere_hit(ro, rd, p, focal, u.resolution.y);
+    let rig = (u.preview_flags >> 8u) & 255u;
+    let channel = (u.preview_flags >> 16u) & 255u;
+    let background = studio_background(p, ro / SPHERE_RADIUS_M, rd);
+    let sphere = sphere_hit(ro, rd, p, focal, u.resolution.y, SPHERE_RADIUS_M);
     let n = normalize(quat_rotate(u.quat, sphere.normal));
     let v = quat_rotate(u.quat, -rd);
-    let light = quat_rotate(u.quat, studio_key(MATERIAL_MODEL));
+    let key = preview_key(rig, MATERIAL_MODEL);
+    let light = quat_rotate(u.quat, key);
     let origin = quat_rotate(u.quat, ro);
     let q_inv = vec4<f32>(-u.quat.xyz, u.quat.w);
-    let base = material_input(n, n, v, light);
+    let base = material_input(n * SPHERE_RADIUS_M, n, v, light);
     let dx = dpdx(base.view);
     let dy = dpdy(base.view);
     var params = default_material_params();
     params.scale = u.material_scale;
 
     var accum = vec4<f32>(0.0);
-    let box = u.geometry == 1u;
+    let box = (u.preview_flags & 1u) != 0u;
     for (var i = 0u; i < select(1u, 3u, box); i++) {
         var input = base;
         var normal = sphere.normal;
         var coverage = sphere.coverage;
         if (box) {
-            let face = box_face(origin, base.view, dx, dy, vec3<f32>(0.78, 0.72, 0.54), i);
+            let face = box_face(origin, base.view, dx, dy, BOX_HALF_SIZE_M, i);
             coverage = face.coverage;
             normal = quat_rotate(q_inv, face.normal);
             input = MaterialInput(face.position, face.normal, base.view, face.dx, face.dy, base.light);
         }
         if (coverage <= 0.0) { continue; }
         var s = evaluate_material(input, params);
+        // Inspection buffers are raw object-space data; exclude partially covered pixels.
+        if (channel != 0u) {
+            if (coverage < 1.0) { continue; }
+            switch channel {
+                case 1u: { return vec4<f32>(s.albedo, s.roughness); }
+                case 2u: { return vec4<f32>(s.normal * 0.5 + 0.5, s.specular_mask); }
+                default: { return vec4<f32>(input.position + 0.5, 1.0); }
+            }
+        }
         s.normal = normalize(quat_rotate(q_inv, s.normal));
         s.tangent = normalize(quat_rotate(q_inv, s.tangent));
-        let lit = studio_shade(MATERIAL_MODEL, StudioHit(normal, -rd), s);
+        let lit = preview_shade(rig, MATERIAL_MODEL, StudioHit(normal, -rd), s, key);
         accum += vec4<f32>(aces_tonemap(lit), 1.0) * coverage;
     }
+    if (channel != 0u) { return vec4<f32>(0.0); }
     let rgb = accum.rgb + aces_tonemap(background) * max(1.0 - accum.a, 0.0);
     return vec4<f32>(rgb / max(1.0, accum.a), 1.0);
 }
