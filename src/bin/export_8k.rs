@@ -7,7 +7,14 @@ fn align_to(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
 
-async fn export(shader_path: &str, out_path: &str, size: u32, time: f32) {
+async fn export(
+    shader_path: &str,
+    out_path: &str,
+    size: u32,
+    time: f32,
+    geometry: u32,
+    material_scale: f32,
+) {
     let wgsl = wgsl_include::load_wgsl_with_includes(Path::new(shader_path))
         .expect("Failed to load WGSL file with includes");
 
@@ -44,6 +51,13 @@ async fn export(shader_path: &str, out_path: &str, size: u32, time: f32) {
         resolution: [size as f32, size as f32],
         time,
         delta_time: 0.016,
+        geometry,
+        material_scale,
+        quat: if geometry == 1 {
+            [0.0, 0.25881904, 0.0, 0.9659258]
+        } else {
+            Uniforms::default().quat
+        },
         ..Default::default()
     };
 
@@ -143,7 +157,7 @@ async fn export(shader_path: &str, out_path: &str, size: u32, time: f32) {
     println!("Exported {}x{} -> {}", size, size, out_path);
 }
 
-fn main() {
+fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let shader = args
         .get(1)
@@ -155,5 +169,19 @@ fn main() {
         .unwrap_or("preview/export.ppm");
     let size: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8192);
     let time: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    pollster::block_on(export(shader, out, size, time));
+    let geometry = match args.get(5).map(String::as_str).unwrap_or("sphere") {
+        "sphere" => 0,
+        "box" => 1,
+        _ => return Err("Expected sphere or box".into()),
+    };
+    let scale = args
+        .get(6)
+        .map(String::as_str)
+        .unwrap_or("1")
+        .parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .ok_or("Material scale must be positive and finite")?;
+    pollster::block_on(export(shader, out, size, time, geometry, scale));
+    Ok(())
 }

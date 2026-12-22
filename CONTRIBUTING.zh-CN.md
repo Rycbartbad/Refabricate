@@ -8,7 +8,7 @@
 
 - 从真实物理与制造工艺出发设计材质与资产，避免无意义的噪声堆叠。
 - 优先复用 `shaders/core/`（`noise.wgsl`、`pbr.wgsl`）中的公共函数，避免重复定义。
-- 磨损、脏污、水渍、稀疏微尘等非周期宏观效果放在 `fs_main` 的世界空间或 3D 物体空间（`Nrot`）中计算，不要烘焙进重复平铺贴图。
+- 在 `shaders/library/<category>/<name>.wgsl` 实现 `evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface`。非周期磨损、脏污和浮尘使用物体空间位置，不能用法线替代位置。相机、灯光和色调映射留在同名 `shaders/materials/` 预览入口。
 - 严格遵守 W3C WGSL 规范，确保同时兼容原生 `wgpu`（Naga）与浏览器 WebGPU（Dawn/Tint）：位运算与算术/移位混写时必须显式加括号（如 `(a * b) ^ (c * d)`），`smoothstep(low, high, x)` 必须保证 `low < high`，`dpdx`/`dpdy` 等偏导数必须在 uniform control flow 中计算。
 
 ## 目录与命名

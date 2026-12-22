@@ -1,4 +1,4 @@
-"""Validate WGSL #include directives and emit gallery assets.json manifest."""
+"""Validate WGSL includes and optionally publish a self-contained gallery."""
 
 import json
 import sys
@@ -63,6 +63,14 @@ def main() -> int:
         if "--images-dir" in sys.argv:
             img_dir = Path(sys.argv[sys.argv.index("--images-dir") + 1])
         manifest = build_manifest(img_dir)
+        if "--bundle-dir" in sys.argv:
+            bundle_dir = Path(sys.argv[sys.argv.index("--bundle-dir") + 1])
+            for asset in manifest:
+                source = Path(asset["src"])
+                dest = bundle_dir / source.relative_to(MATERIALS_ROOT)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                code, _ = expand_wgsl(source)
+                dest.write_text(code, encoding="utf-8", newline="\n")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"Wrote {len(manifest)} entries to {out_path}")

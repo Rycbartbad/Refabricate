@@ -12,7 +12,8 @@ pub struct Uniforms {
     pub mouse: [f32; 4],
     pub frame: u32,
     pub zoom: f32,
-    pub _pad: [u32; 2],
+    pub geometry: u32,
+    pub material_scale: f32,
     pub quat: [f32; 4],
 }
 
@@ -25,7 +26,8 @@ impl Default for Uniforms {
             mouse: [0.0; 4],
             frame: 0,
             zoom: 1.0,
-            _pad: [0; 2],
+            geometry: 0,
+            material_scale: 1.0,
             quat: [0.0, 0.0, 0.0, 1.0],
         }
     }
@@ -486,6 +488,8 @@ mod tests {
     #[test]
     fn uniform_layout_matches_wgsl() {
         assert_eq!(size_of::<Uniforms>(), 64);
+        assert_eq!(std::mem::offset_of!(Uniforms, geometry), 40);
+        assert_eq!(std::mem::offset_of!(Uniforms, material_scale), 44);
         assert_eq!(std::mem::offset_of!(Uniforms, quat), 48);
     }
 
@@ -498,6 +502,47 @@ mod tests {
             1
         );
         assert!(parse("@fragment fn fs_bake()->@location(1) vec4f{return vec4f(0.0);}").is_err());
+    }
+
+    #[test]
+    fn every_material_supports_a_custom_mesh() {
+        let root = Path::new("shaders/materials");
+        for category in root
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().is_dir())
+        {
+            for entry in category.path().read_dir().unwrap() {
+                let entry = entry.unwrap().path();
+                if entry.extension().is_none_or(|e| e != "wgsl") {
+                    continue;
+                }
+                let lib = Path::new("shaders/library").join(entry.strip_prefix(root).unwrap());
+                let mut source = wgsl_include::load_wgsl_with_includes(&lib).unwrap();
+                source.push_str(include_str!("../examples/mesh.wgsl"));
+                let module = naga::front::wgsl::parse_str(&source)
+                    .unwrap_or_else(|e| panic!("{lib:?}: {}", e.emit_to_string(&source)));
+                assert!(
+                    module
+                        .entry_points
+                        .iter()
+                        .all(|e| matches!(e.name.as_str(), "vs_mesh" | "fs_mesh" | "fs_bake"))
+                );
+                assert!(
+                    !module
+                        .global_variables
+                        .iter()
+                        .any(|(_, v)| v.space == naga::AddressSpace::Uniform)
+                );
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{lib:?}: {e:?}"));
+            }
+        }
     }
 
     #[test]
@@ -518,7 +563,7 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|err| panic!("{path:?}: {err:?}"));
                 bake_count(&module).unwrap();
-                if !path.starts_with("shaders/core") {
+                if !path.starts_with("shaders/core") && !path.starts_with("shaders/library") {
                     for name in ["vs_main", "fs_main"] {
                         assert!(
                             module.entry_points.iter().any(|e| e.name == name),

@@ -72,7 +72,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dpx = dpdx(p_obj);
     let dpy = dpdy(p_obj);
 
-    if (scene.distance > 0.0) {
+    if (scene.coverage > 0.0) {
         let V = scene.view;
         let mat = sample_terrazzo_triplanar(
             terrazzo_tex, terrazzo_normal_tex, terrazzo_aniso_tex, terrazzo_sampler,
@@ -119,5 +119,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         col = shaded;
     }
 
-    return vec4<f32>(aces_tonemap(col), 1.0);
+    return vec4<f32>(mix(aces_tonemap(scene.background), aces_tonemap(col), scene.coverage), 1.0);
 }

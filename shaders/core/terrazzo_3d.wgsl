@@ -9,7 +9,7 @@
 
 // #include "core/noise.wgsl"
 // #include "core/pbr.wgsl"
-// #include "core/studio.wgsl"
+// #include "core/material.wgsl"
 
 struct Terrazzo3DConfig {
     preset_id: i32,          // 0 = gray_white, 1 = white_color, 2 = white_black
@@ -611,7 +611,7 @@ fn surface_sd_3d(sd: f32, sd_grad: vec3<f32>, surf_n: vec3<f32>) -> f32 {
 }
 
 // 核心单次求值：三层级配碎石 + 差异化磨耗微浮雕 + 3 层棱角细砂 + 立体气孔 + 发丝裂纹 + 分层做旧 + 磨痕
-fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> SurfaceSample3D {
+fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> SurfaceSample3D {
     let aa_world = clamp(px_world * 0.65, 0.00004, 0.0045);
 
     // 1. 水化水泥石基体（保留温和细腻的连续多频微矿砂底纹，再由后文 3 层离散实体细砂撑起清晰颗粒感）
@@ -664,7 +664,7 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> Surf
     let cross_gap2 = select(select(0.0032, 0.0030, is_gray_white), 0.0022, tight_pack);
 
     let hit1 = voronoi_stone_layer_3d(p3 * s1, s1, cfg.dens1, sh1, sh_var, min_guard, seed1);
-    let sd1_surf = surface_sd_3d(hit1.sd, hit1.edge_grad, p3);
+    let sd1_surf = surface_sd_3d(hit1.sd, hit1.edge_grad, ng);
     let m1 = 1.0 - smoothstep(-aa_world, aa_world, sd1_surf);
 
     // 第 2 层（中等碎石）：质心落在第 1 层实石安全距离外才保留，留足真实水泥浆缝宽
@@ -679,7 +679,7 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> Surf
             let l1_clear = query_voronoi_clearance_3d(c2_p3 * s1, cfg.dens1, sh1, sh_var, seed1);
             if (l1_clear > cl_min1) {
                 var g2_world = rot_layer2_inv(cand2.edge_grad);
-                var sd2_eff = surface_sd_3d(cand2.sd, g2_world, p3);
+                var sd2_eff = surface_sd_3d(cand2.sd, g2_world, ng);
                 let cross_sd = cross_gap1 - sd1_surf;
                 if (cross_sd > sd2_eff) {
                     sd2_eff = cross_sd;
@@ -708,7 +708,7 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> Surf
                 let l2_cl = query_voronoi_clearance_3d(c3_p2 * s2, cfg.dens2, sh2, sh_var, seed2);
                 if (l2_cl > cl_min2) {
                     var g3_world = rot_layer3_inv(cand3.edge_grad);
-                    var sd3_eff = surface_sd_3d(cand3.sd, g3_world, p3);
+                    var sd3_eff = surface_sd_3d(cand3.sd, g3_world, ng);
                     let cross1 = cross_gap2 - sd1_surf;
                     if (cross1 > sd3_eff) {
                         sd3_eff = cross1;
@@ -878,135 +878,19 @@ fn eval_terrazzo_3d(p3: vec3<f32>, cfg: Terrazzo3DConfig, px_world: f32) -> Surf
     return SurfaceSample3D(col, rough, normal_delta, chip_total, sc.mask, sc.slope, sc.dir, clearcoat, clearcoat_rough);
 }
 
-// 能量守恒双层各向异性 GGX（修正 F90=1.0、修正垂直划痕展宽 ab > at、叠加石材封釉 Clearcoat）
-fn eval_terrazzo_direct_pbr(
-    N: vec3<f32>,
-    T: vec3<f32>,
-    B: vec3<f32>,
-    V: vec3<f32>,
-    L_dir: vec3<f32>,
-    L_col: vec3<f32>,
-    albedo: vec3<f32>,
-    rough: f32,
-    aniso: f32,
-    clearcoat: f32,
-    cc_rough: f32
-) -> vec3<f32> {
-    let L = normalize(L_dir);
-    let H = normalize(L + V);
-    let NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) { return vec3<f32>(0.0); }
-    let NdotV = max(dot(N, V), 0.001);
-    let NdotH = max(dot(N, H), 0.0);
-    let HdotV = max(dot(H, V), 0.0);
-    let TdotH = dot(T, H);
-    let BdotH = dot(B, H);
-
-    // 底层石材/水泥：直接光微表面 Schlick Fresnel（F90 = 1.0）
-    let f0 = 0.04;
-    let F = f0 + (1.0 - f0) * pow(1.0 - HdotV, 5.0);
-
-    // 修正物理方向：沿 T 的划痕使微法线在垂直方向 B 上更分散 => ab > at，高光垂直于划痕展宽
-    let a = max(rough * rough, 0.018);
-    let aspect_aniso = sqrt(1.0 - clamp(aniso, 0.0, 0.80) * 0.80);
-    let at = max(a * aspect_aniso, 0.018);
-    let ab = max(a / aspect_aniso, 0.018);
-
-    let term_t = TdotH / at;
-    let term_b = BdotH / ab;
-    let denom = term_t * term_t + term_b * term_b + NdotH * NdotH;
-    let D = 1.0 / max(3.1415926 * at * ab * denom * denom, 0.0001);
-
-    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
-    let g_l = NdotL / (NdotL * (1.0 - k) + k);
-    let g_v = NdotV / (NdotV * (1.0 - k) + k);
-    let vis = (g_l * g_v) / max(4.0 * NdotL * NdotV, 0.001);
-
-    let base_brdf = (1.0 - F) * albedo / 3.1415926 + vec3<f32>(D * F * vis);
-
-    // 顶层薄固化剂 / 打蜡 Clearcoat
-    var cc_spec: f32 = 0.0;
-    var cc_att: f32 = 1.0;
-    if (clearcoat > 0.001) {
-        let a_c = max(cc_rough * cc_rough, 0.015);
-        let a_c2 = a_c * a_c;
-        let d_c_den = NdotH * NdotH * (a_c2 - 1.0) + 1.0;
-        let D_c = a_c2 / max(3.1415926 * d_c_den * d_c_den, 0.0001);
-        let F_c = 0.04 + 0.96 * pow(1.0 - HdotV, 5.0);
-        let vis_c = 0.25 / max(HdotV * HdotV, 0.12);
-        cc_spec = clearcoat * D_c * F_c * vis_c * 0.55;
-        cc_att = 1.0 - clearcoat * F_c;
-    }
-
-    return (base_brdf * cc_att + vec3<f32>(cc_spec)) * L_col * NdotL;
-}
-
-// 统一影棚单材质球渲染入口（单次核心采样 + 严格正交切线帧 + 能量守恒 IBL，无发雾伪轮廓光）
-fn render_terrazzo_sphere_3d(
-    in_uv: vec2<f32>,
-    resolution: vec2<f32>,
-    zoom: f32,
-    quat: vec4<f32>,
-    cfg: Terrazzo3DConfig
-) -> vec4<f32> {
-    let uv = vec2<f32>(in_uv.x / (resolution.x / resolution.y), in_uv.y);
-    let scene = studio_sphere(uv, resolution, zoom);
-    var col = scene.background;
-    let t = scene.distance;
-    if (t > 0.0) {
-        let Ng = scene.normal;
-        let V = scene.view;
-
-        let Nrot = normalize(quat_rotate(quat, Ng));
-        // 按当前相机命中距离 t、画布高度与视角倾角实时计算球面 1 像素真实世界弧长（缩放/低分辨率下永不虚边）
-        let px_world = (2.0 / max(resolution.y, 1.0)) * (max(t, 0.12) / 2.1) / max(dot(Ng, V), 0.25);
-        let s = eval_terrazzo_3d(Nrot, cfg, px_world);
-
-        // 把物体空间的微浮雕法线偏移与磨痕切线逆旋转回世界空间
-        let q_inv = vec4<f32>(-quat.xyz, quat.w);
-        let nd_world_raw = quat_rotate(q_inv, s.normal_delta);
-        // 投影到球面切平面，保证微浮雕不拉偏法线长度
-        let nd_world = nd_world_raw - Ng * dot(nd_world_raw, Ng);
-
-        let T_s_raw = quat_rotate(q_inv, s.scratch_dir);
-        let T_s_g = normalize(T_s_raw - Ng * dot(T_s_raw, Ng) + vec3<f32>(0.0001, 0.0002, 0.0));
-        let B_s_g = normalize(cross(Ng, T_s_g));
-
-        // 极克制的微磨痕法线倾斜（比原先降低 ~15 倍，消除深黑铣槽感）
-        let groove_tilt = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);
-        let N = normalize(Ng + clamp(nd_world, vec3<f32>(-0.42), vec3<f32>(0.42)) + B_s_g * groove_tilt);
-
-        // 相对最终扰动法线 N 严格重新正交化切线帧（修复原先与 Ng 正交导致的 GGX 畸变）
-        let T_n = normalize(T_s_g - N * dot(T_s_g, N) + vec3<f32>(0.0001, 0.0, 0.0));
-        let B_n = normalize(cross(N, T_n));
-
-        let aniso = mix(0.02, 0.42, s.scratch_mask * mix(0.45, 1.0, s.chip_mask));
-
-        let key_dir = vec3<f32>(0.62, 0.72, 0.60);
-        var shaded = eval_terrazzo_direct_pbr(
-            N, T_n, B_n, V, key_dir, vec3<f32>(2.45, 2.30, 2.08),
-            s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
-        );
-        shaded += eval_terrazzo_direct_pbr(
-            N, T_n, B_n, V, vec3<f32>(-0.85, 0.35, 0.30), vec3<f32>(0.75, 0.88, 1.05),
-            s.albedo, s.roughness, aniso, s.clearcoat, s.clearcoat_rough
-        );
-
-        // 能量守恒环境反射（底层 + 封釉清漆层，去掉非物理发灰 rim 光晕）
-        let R = reflect(-V, N);
-        let NdotV = max(dot(N, V), 0.001);
-        let f_ibl = 0.04 + (max(1.0 - s.roughness, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
-        let f_cc_ibl = 0.04 + (max(1.0 - s.clearcoat_rough, 0.04) - 0.04) * pow(1.0 - NdotV, 5.0);
-        let cc_energy = 1.0 - s.clearcoat * f_cc_ibl;
-
-        let spec_ibl = studio_env_color(R, s.roughness) * f_ibl * (1.0 - s.roughness * 0.55) * 1.12;
-        let cc_ibl = studio_env_color(R, s.clearcoat_rough) * f_cc_ibl * s.clearcoat * (1.0 - s.clearcoat_rough * 0.45) * 0.92;
-        let diff_ibl = s.albedo * (1.0 - f_ibl) * studio_env_color(N, 1.0) * 0.44;
-        let bounce_ibl = s.albedo * (1.0 - f_ibl) * vec3<f32>(0.18, 0.17, 0.16) * max(-Ng.y, 0.0) * 0.42;
-
-        shaded += (diff_ibl + bounce_ibl + spec_ibl) * cc_energy + cc_ibl;
-        col = shaded;
-    }
-
-    return vec4<f32>(aces_tonemap(col), 1.0);
+fn terrazzo_surface(input: MaterialInput, params: MaterialParams, cfg: Terrazzo3DConfig) -> MaterialSurface {
+    let scale = max(params.scale, 0.0001);
+    let p = input.position * scale + params.offset;
+    let ng = input.normal;
+    let footprint = max(length(input.dx), length(input.dy)) * scale;
+    let s = eval_terrazzo_3d(p, ng, cfg, footprint);
+    let delta = s.normal_delta - ng * dot(s.normal_delta, ng);
+    let tangent = surface_tangent(ng, s.scratch_dir);
+    let groove = s.scratch_slope * mix(0.025, 0.055, s.chip_mask);
+    let n = normalize(ng + clamp(delta, vec3<f32>(-0.42), vec3<f32>(0.42)) + cross(ng, tangent) * groove);
+    var surface = material_surface(params, ng, s.albedo, s.roughness, n, tangent);
+    surface.anisotropy = mix(0.02, 0.42, s.scratch_mask * mix(0.45, 1.0, s.chip_mask));
+    surface.clearcoat = s.clearcoat;
+    surface.clearcoat_roughness = s.clearcoat_rough;
+    return surface;
 }

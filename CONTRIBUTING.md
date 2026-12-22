@@ -8,7 +8,7 @@ Thanks for contributing to Refabricate.
 
 - Model assets from real-world manufacturing processes and physics rather than stacking arbitrary noise.
 - Reuse shared helpers in `shaders/core/` (`noise.wgsl`, `pbr.wgsl`) instead of duplicating functions.
-- Keep non-periodic macro effects (wear, grime, stains, sparse dust) in `fs_main` using world space or 3D object space (`Nrot`). Do not bake them into repeating tile textures.
+- Implement `evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface` in `shaders/library/<category>/<name>.wgsl`. Sample non-periodic wear, grime and dust with object-space positions, not normals. Keep the camera, lighting and tone mapping in the matching `shaders/materials/` preview.
 - Follow strict W3C WGSL rules so shaders compile cleanly on both native `wgpu` (Naga) and browser WebGPU (Dawn/Tint): explicitly parenthesize bitwise expressions mixed with arithmetic or shifts (`(a * b) ^ (c * d)`), ensure `smoothstep(low, high, x)` always has `low < high`, and compute derivatives (`dpdx`/`dpdy`) in uniform control flow.
 
 ## Directory Layout and Naming

@@ -278,6 +278,7 @@ impl ApplicationHandler for App {
                             );
                         }
                         KeyCode::KeyR => {
+                            self.uniforms.material_scale = 1.0;
                             self.last_frame = Instant::now();
                             self.uniforms.time = 0.0;
                             self.uniforms.frame = 0;
@@ -288,6 +289,15 @@ impl ApplicationHandler for App {
                             self.uniforms.zoom = 1.0;
                             self.uniforms.quat = self.drag_quat;
                             println!("[Control] Time, frame & camera reset");
+                        }
+                        KeyCode::KeyG => self.uniforms.geometry ^= 1,
+                        KeyCode::Equal | KeyCode::NumpadAdd => {
+                            self.uniforms.material_scale =
+                                (self.uniforms.material_scale * 1.25).min(16.0)
+                        }
+                        KeyCode::Minus | KeyCode::NumpadSubtract => {
+                            self.uniforms.material_scale =
+                                (self.uniforms.material_scale / 1.25).max(0.0625)
                         }
                         KeyCode::Digit1 => self.switch_preset(0),
                         KeyCode::Digit2 => self.switch_preset(1),
