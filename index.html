@@ -479,7 +479,6 @@
   <footer>Refabricate | MITNC-1.0 License</footer>
 
   <script>
-    const RAW_BASE = "https://raw.githubusercontent.com/Rycbartbad/Refabricate/main/";
     const REPO_BLOB = "https://github.com/Rycbartbad/Refabricate/blob/main/";
     const CATEGORY_ORDER = ["terrazzo", "tile", "fabric", "wood", "metal"];
     const ASSET_SUBS = {
@@ -703,29 +702,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return textureSample(src_tex, src_sampler, in.uv);
 }`;
 
-    const shaderCache = new Map();
-    async function loadWgslWithIncludes(relPath, visited = new Set()) {
-      const key = relPath.replace(/^\/+/, "");
-      if (visited.has(key)) return "";
-      visited.add(key);
-
-      if (!shaderCache.has(key)) {
-        const res = await fetch(RAW_BASE + key);
-        if (!res.ok) throw new Error(`Failed to fetch ${key} (${res.status})`);
-        shaderCache.set(key, await res.text());
-      }
-      const text = shaderCache.get(key);
-      const lines = text.split(/\r?\n/);
-      const out = [];
-      for (const line of lines) {
-        const m = line.match(/^\s*\/\/\s*#include\s+"([^"]+)"\s*$/);
-        if (m) {
-          out.push(await loadWgslWithIncludes("shaders/" + m[1], visited));
-        } else {
-          out.push(line);
-        }
-      }
-      return out.join("\n");
+    async function loadWgsl(path) {
+      const res = await fetch(path, { cache: "no-cache" });
+      if (!res.ok) throw new Error(`Failed to fetch ${path} (${res.status})`);
+      return res.text();
     }
 
     const BAKE_SIZE = 2048;
@@ -862,7 +842,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       modalStatus.style.display = "flex";
       modalStatus.textContent = "Loading WGSL shader...";
 
-      const g = await ensureGpu();
+      const g = await ensureGpu().catch(() => null);
       if (seq !== loadSeq) return;
       if (!g) {
         if (asset.img) {
@@ -878,7 +858,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       }
 
       try {
-        const wgsl = await loadWgslWithIncludes(asset.src);
+        const wgsl = await loadWgsl(asset.src);
         if (seq !== loadSeq) return;
 
         const hasBake = wgsl.includes("fn fs_bake");
@@ -1017,7 +997,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         });
       }
 
-      // Exact 64-byte Uniforms layout matching src/renderer.rs
+      // 64-byte Uniforms layout matching shaders/core/preview.wgsl
       uniformF32[0] = w;
       uniformF32[1] = h;
       uniformF32[2] = 0.0;
@@ -1025,7 +1005,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       uniformF32[4] = 0; uniformF32[5] = 0; uniformF32[6] = 0; uniformF32[7] = 0;
       uniformU32[8] = 0;
       uniformF32[9] = zoom;
-      uniformU32[10] = 0; uniformU32[11] = 0;
+      uniformU32[10] = 0; // sphere
+      uniformF32[11] = 1.0; // material scale
       uniformF32[12] = quat[0];
       uniformF32[13] = quat[1];
       uniformF32[14] = quat[2];
