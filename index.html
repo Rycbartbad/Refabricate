@@ -73,13 +73,14 @@
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 16px;
       z-index: 200;
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: min(94vw, 1080px);
-      max-height: 94dvh;
+      width: min(95vw, 1440px);
+      height: min(92dvh, 1020px);
+      max-height: 95dvh;
       display: flex;
       flex-direction: column;
       background: var(--surface);
@@ -148,7 +149,8 @@
     .canvas-box {
       position: relative;
       width: 100%;
-      height: min(80dvh, 720px);
+      flex: 1;
+      min-height: 0;
       background: #23252a;
       user-select: none;
       -webkit-user-select: none;
