@@ -300,24 +300,13 @@ struct SurfaceSample3D {
 };
 
 // 固定精确单位四元数旋转（打破不同级配层之间的网格轴向对齐，且逆旋转严格无误差）
-fn rot_layer2(p: vec3<f32>) -> vec3<f32> {
-    let q = vec4<f32>(0.35355339, 0.50000000, -0.35355339, 0.70710678);
-    return quat_rotate(q, p);
-}
+const LAYER2_ROT = vec4f(0.35355339, 0.50000000, -0.35355339, 0.70710678);
+const LAYER3_ROT = vec4f(-0.48000000, 0.36000000, 0.60000000, 0.52915026);
+const LAYER2_OFFSET = vec3f(1.37, 0.42, 0.89);
+const LAYER3_OFFSET = vec3f(2.11, 1.73, 0.61);
 
-fn rot_layer2_inv(v: vec3<f32>) -> vec3<f32> {
-    let q_inv = vec4<f32>(-0.35355339, -0.50000000, 0.35355339, 0.70710678);
-    return quat_rotate(q_inv, v);
-}
-
-fn rot_layer3(p: vec3<f32>) -> vec3<f32> {
-    let q = vec4<f32>(-0.48000000, 0.36000000, 0.60000000, 0.52915026);
-    return quat_rotate(q, p);
-}
-
-fn rot_layer3_inv(v: vec3<f32>) -> vec3<f32> {
-    let q_inv = vec4<f32>(0.48000000, -0.36000000, -0.60000000, 0.52915026);
-    return quat_rotate(q_inv, v);
+fn inverse_layer_rotate(q: vec4f, v: vec3f) -> vec3f {
+    return quat_rotate(vec4f(-q.xyz, q.w), v);
 }
 
 // 轻量 3D 体积 Voronoi 活跃石子距离查询（用于上层碎石质心安全距剔除，零颜色/矿脉开销）
@@ -896,17 +885,17 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     let m1 = 1.0 - smoothstep(-aa_world, aa_world, sd1_surf);
 
     // 第 2 层（中等碎石）：质心落在第 1 层实石安全距离外才保留，留足真实水泥浆缝宽
-    let p2_rot = rot_layer2(p3) + vec3<f32>(1.37, 0.42, 0.89);
+    let p2_rot = quat_rotate(LAYER2_ROT, p3) + LAYER2_OFFSET;
     var m2: f32 = 0.0;
     var sd2_surf: f32 = 4.0;
     var hit2 = ChipHit3D(4.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), 0.01, vec3<f32>(0.0));
     if (m1 < 0.995) {
         let cand2 = voronoi_stone_layer_3d(p2_rot * s2, s2, cfg.dens2, sh2, sh_var, min_guard, seed2);
         if (cand2.sd < max(aa_world * 3.0, 0.0038)) {
-            let c2_p3 = rot_layer2_inv(cand2.center - vec3<f32>(1.37, 0.42, 0.89));
+            let c2_p3 = inverse_layer_rotate(LAYER2_ROT, cand2.center - LAYER2_OFFSET);
             let l1_clear = query_voronoi_clearance_3d(c2_p3 * s1, cfg.dens1, sh1, sh_var, seed1);
             if (l1_clear > cl_min1) {
-                var g2_world = rot_layer2_inv(cand2.edge_grad);
+                var g2_world = inverse_layer_rotate(LAYER2_ROT, cand2.edge_grad);
                 var sd2_eff = surface_sd_3d(cand2.sd, g2_world, ng);
                 let cross_sd = cross_gap1 - sd1_surf;
                 if (cross_sd > sd2_eff) {
@@ -921,7 +910,7 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     }
 
     // 第 3 层（小碎石级配）：填补大/中碎石缝隙，形成连续自然碎石级配
-    let p3_rot = rot_layer3(p3) + vec3<f32>(2.11, 1.73, 0.61);
+    let p3_rot = quat_rotate(LAYER3_ROT, p3) + LAYER3_OFFSET;
     var m3: f32 = 0.0;
     var sd3_surf: f32 = 4.0;
     var hit3 = ChipHit3D(4.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), 0.005, vec3<f32>(0.0));
@@ -929,13 +918,13 @@ fn eval_terrazzo_3d(p3: vec3<f32>, ng: vec3<f32>, cfg: Terrazzo3DConfig, px_worl
     if (m12 < 0.995) {
         let cand3 = voronoi_stone_layer_3d(p3_rot * s3, s3, cfg.dens3, sh3, sh_var, min_guard, seed3);
         if (cand3.sd < max(aa_world * 3.0, 0.0030)) {
-            let c3_p3 = rot_layer3_inv(cand3.center - vec3<f32>(2.11, 1.73, 0.61));
+            let c3_p3 = inverse_layer_rotate(LAYER3_ROT, cand3.center - LAYER3_OFFSET);
             let l1_cl = query_voronoi_clearance_3d(c3_p3 * s1, cfg.dens1, sh1, sh_var, seed1);
             if (l1_cl > cl_min1) {
-                let c3_p2 = rot_layer2(c3_p3) + vec3<f32>(1.37, 0.42, 0.89);
+                let c3_p2 = quat_rotate(LAYER2_ROT, c3_p3) + LAYER2_OFFSET;
                 let l2_cl = query_voronoi_clearance_3d(c3_p2 * s2, cfg.dens2, sh2, sh_var, seed2);
                 if (l2_cl > cl_min2) {
-                    var g3_world = rot_layer3_inv(cand3.edge_grad);
+                    var g3_world = inverse_layer_rotate(LAYER3_ROT, cand3.edge_grad);
                     var sd3_eff = surface_sd_3d(cand3.sd, g3_world, ng);
                     let cross1 = cross_gap2 - sd1_surf;
                     if (cross1 > sd3_eff) {
@@ -1203,6 +1192,7 @@ const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);
 
 override SURFACE_BOX: bool = false;
 override SURFACE_SCALE: f32 = 1.0;
+const MATERIAL_MODEL = MODEL_STONE;
 
 // Three axis columns, two sign rows. Extend the sphere into the gutters;
 // replicate the boundary on flat faces so filtering cannot cross atlas islands.
@@ -1210,6 +1200,11 @@ const GRID = vec2f(3, 2);
 // Each 2240-square cell reserves 96 texels on each edge for filtering.
 // @bake-size 6720x4480
 const SPAN = 2048.0 / 2240.0;
+
+fn bake_gradient(v: vec3f, n: vec3f, cube_length: f32) -> vec3f {
+    return select((v - n * dot(n, v)) * SPHERE_RADIUS_M / cube_length,
+        v * BOX_HALF_SIZE_M, SURFACE_BOX);
+}
 
 fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
     let cell = vec2f(uv.x, 1.0 - uv.y) * GRID;
@@ -1223,10 +1218,9 @@ fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
     let p = select(n * SPHERE_RADIUS_M, clamp(cube, vec3f(-1), vec3f(1)) * BOX_HALF_SIZE_M, SURFACE_BOX);
     // Differentiate within a face, not across atlas discontinuities.
     let step = 2.0 * fwidth(uv) * GRID / SPAN;
-    let a = basis.zxy * step.x;
-    let b = basis.yzx * step.y;
-    let dx = select((a - n * dot(n, a)) * SPHERE_RADIUS_M / length(cube), a * BOX_HALF_SIZE_M, SURFACE_BOX);
-    let dy = select((b - n * dot(n, b)) * SPHERE_RADIUS_M / length(cube), b * BOX_HALF_SIZE_M, SURFACE_BOX);
+    let cube_length = length(cube);
+    let dx = bake_gradient(basis.zxy * step.x, n, cube_length);
+    let dy = bake_gradient(basis.yzx * step.y, n, cube_length);
     return bake_stone(MaterialInput(p, n, n, dx, dy, n), SURFACE_SCALE, vec3f(0), cfg);
 }
 
@@ -1251,8 +1245,6 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
 fn terrazzo_config() -> Terrazzo3DConfig {
     return stone_preset(0);
 }
-
-const MATERIAL_MODEL = MODEL_STONE;
 
 @fragment
 fn fs_bake(@location(0) uv: vec2f) -> BakeOutput {
