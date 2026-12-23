@@ -50,6 +50,13 @@
   },
   {
     "id": 7,
+    "title": "Wood Lacquered Ash Cabinet",
+    "cat": "wood",
+    "img": "",
+    "src": "shaders/materials/wood/lacquered_ash_cabinet.wgsl"
+  },
+  {
+    "id": 8,
     "title": "Lacquered Red Handrail",
     "cat": "wood",
     "img": "images/lacquered_red_handrail.webp",
