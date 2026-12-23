@@ -52,7 +52,7 @@
     "id": 7,
     "title": "Wood Lacquered Ash Cabinet",
     "cat": "wood",
-    "img": "",
+    "img": "images/lacquered_ash_cabinet.webp",
     "src": "shaders/materials/wood/lacquered_ash_cabinet.wgsl"
   },
   {
