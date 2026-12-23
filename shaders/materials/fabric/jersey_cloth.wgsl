@@ -19,10 +19,6 @@ var cloth_aniso_tex: texture_2d<f32>;
 
 // #include "core/noise.wgsl"
 
-// ==========================================
-// 1. 佳积布 MRT 无缝烘焙（2048×2048 + 12 级 Mipmap）
-// ==========================================
-
 const WALES: f32 = 96.0;    // 纵行数量（每线圈 ~21px，保证 2048 贴图锐利清晰）
 const COURSES: f32 = 96.0;  // 横列数量（整数保证无缝平铺）
 const STITCH_PITCH_M = 0.001;
@@ -189,10 +185,6 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     out.aniso_data = vec4<f32>(axis * 0.5 + 0.5, j.loop_mask, j.ao);
     return out;
 }
-
-// ==========================================
-// 2. 通用材质球预览场景（与 terrazzo_*.png 一致的影棚材质球 + MRT 12 级 Mipmap）
-// ==========================================
 
 struct Material {
     albedo: vec3<f32>,

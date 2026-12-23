@@ -3,6 +3,7 @@
 
 override SURFACE_BOX: bool = false;
 override SURFACE_SCALE: f32 = 1.0;
+const MATERIAL_MODEL = MODEL_STONE;
 
 // Three axis columns, two sign rows. Extend the sphere into the gutters;
 // replicate the boundary on flat faces so filtering cannot cross atlas islands.
@@ -10,6 +11,11 @@ const GRID = vec2f(3, 2);
 // Each 2240-square cell reserves 96 texels on each edge for filtering.
 // @bake-size 6720x4480
 const SPAN = 2048.0 / 2240.0;
+
+fn bake_gradient(v: vec3f, n: vec3f, cube_length: f32) -> vec3f {
+    return select((v - n * dot(n, v)) * SPHERE_RADIUS_M / cube_length,
+        v * BOX_HALF_SIZE_M, SURFACE_BOX);
+}
 
 fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
     let cell = vec2f(uv.x, 1.0 - uv.y) * GRID;
@@ -23,10 +29,9 @@ fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
     let p = select(n * SPHERE_RADIUS_M, clamp(cube, vec3f(-1), vec3f(1)) * BOX_HALF_SIZE_M, SURFACE_BOX);
     // Differentiate within a face, not across atlas discontinuities.
     let step = 2.0 * fwidth(uv) * GRID / SPAN;
-    let a = basis.zxy * step.x;
-    let b = basis.yzx * step.y;
-    let dx = select((a - n * dot(n, a)) * SPHERE_RADIUS_M / length(cube), a * BOX_HALF_SIZE_M, SURFACE_BOX);
-    let dy = select((b - n * dot(n, b)) * SPHERE_RADIUS_M / length(cube), b * BOX_HALF_SIZE_M, SURFACE_BOX);
+    let cube_length = length(cube);
+    let dx = bake_gradient(basis.zxy * step.x, n, cube_length);
+    let dy = bake_gradient(basis.yzx * step.y, n, cube_length);
     return bake_stone(MaterialInput(p, n, n, dx, dy, n), SURFACE_SCALE, vec3f(0), cfg);
 }
 

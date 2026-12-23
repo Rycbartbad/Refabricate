@@ -3,6 +3,8 @@ use wgpu::naga;
 use wgpu::util::DeviceExt;
 pub mod wgsl_include;
 
+const BAKED_TEXTURE_BINDINGS: [u32; 3] = [1, 3, 4];
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Uniforms {
@@ -144,6 +146,17 @@ impl MaterialPipeline {
             contents: bytemuck::bytes_of(uniforms),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let texture_layouts = BAKED_TEXTURE_BINDINGS.map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
+        let [albedo, normal, extra] = texture_layouts;
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Uniform Bind Group Layout"),
             entries: &[
@@ -157,42 +170,15 @@ impl MaterialPipeline {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                albedo,
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                normal,
+                extra,
             ],
         });
 
@@ -233,12 +219,13 @@ impl MaterialPipeline {
             .map(|_| create_baked_texture_views(device, "Baked Material", bake_size))
             .collect();
         let fallback = (count < 3).then(|| create_baked_texture_views(device, "Unused", [1; 2]).0);
-        let view = |i: usize| {
-            textures
-                .get(i)
-                .map(|t| &t.0)
-                .unwrap_or_else(|| fallback.as_ref().unwrap())
-        };
+        let mut views = textures.iter().map(|(view, _)| view);
+        let [albedo, normal, extra] = BAKED_TEXTURE_BINDINGS.map(|binding| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(
+                views.next().or(fallback.as_ref()).unwrap(),
+            ),
+        });
         let baked_sampler = material_sampler(device);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Uniform Bind Group"),
@@ -248,22 +235,13 @@ impl MaterialPipeline {
                     binding: 0,
                     resource: uniform_buffer.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(view(0)),
-                },
+                albedo,
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&baked_sampler),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(view(1)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(view(2)),
-                },
+                normal,
+                extra,
             ],
         });
         if let Some(bake) = bake {
@@ -272,14 +250,7 @@ impl MaterialPipeline {
                 .iter()
                 .map(|(_, mips)| attachment(&mips[0]))
                 .collect();
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &targets,
-                    ..Default::default()
-                });
-                pass.set_pipeline(&bake);
-                pass.draw(0..3, 0..1);
-            }
+            draw_fullscreen(&mut encoder, &targets, &bake, None);
             generate_mipmaps(device, &mut encoder, &textures);
             let commands = encoder.finish();
             check_validation(device)?;
@@ -322,14 +293,30 @@ impl MaterialPipeline {
     }
 
     pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[attachment(view)],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
-        pass.draw(0..3, 0..1);
+        draw_fullscreen(
+            encoder,
+            &[attachment(view)],
+            &self.pipeline,
+            Some(&self.bindings),
+        );
     }
+}
+
+fn draw_fullscreen(
+    encoder: &mut wgpu::CommandEncoder,
+    targets: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+    pipeline: &wgpu::RenderPipeline,
+    bind_group: Option<&wgpu::BindGroup>,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: targets,
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    if let Some(bind_group) = bind_group {
+        pass.set_bind_group(0, bind_group, &[]);
+    }
+    pass.draw(0..3, 0..1);
 }
 
 fn check_validation(device: &wgpu::Device) -> Result<(), String> {
@@ -396,14 +383,14 @@ fn generate_levels(
     views: &[wgpu::TextureView],
 ) {
     let blit_bgl = blit_pipeline.get_bind_group_layout(0);
-    for level in 1..views.len() {
+    for pair in views.windows(2) {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Mipmap Blit Bind Group"),
             layout: &blit_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[level - 1]),
+                    resource: wgpu::BindingResource::TextureView(&pair[0]),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -412,23 +399,12 @@ fn generate_levels(
             ],
         });
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Generate Mipmap Level"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &views[level],
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(blit_pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        draw_fullscreen(
+            encoder,
+            &[attachment(&pair[1])],
+            blit_pipeline,
+            Some(&bind_group),
+        );
     }
 }
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
