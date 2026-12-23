@@ -1146,6 +1146,8 @@ fn stone_preset(id: i32) -> Terrazzo3DConfig {
         }
     }
 }
+// Default for both native and gallery previews. A later directive overrides it.
+// @bake-size 2048x2048
 struct BakeOutput {
     @location(0) albedo_rough: vec4<f32>,
     @location(1) normal_height: vec4<f32>,
@@ -1206,6 +1208,7 @@ override SURFACE_SCALE: f32 = 1.0;
 // replicate the boundary on flat faces so filtering cannot cross atlas islands.
 const GRID = vec2f(3, 2);
 // Each 2240-square cell reserves 96 texels on each edge for filtering.
+// @bake-size 6720x4480
 const SPAN = 2048.0 / 2240.0;
 
 fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {

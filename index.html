@@ -642,7 +642,7 @@
             <span class="tag">${a.cat}</span>
           </div>
           <div class="card-footer">
-            <span>2048x2048 MRT</span>
+            <span>WebGPU MRT</span>
             <a href="${REPO_BLOB}${a.src}" target="_blank" rel="noopener">WGSL ↗</a>
           </div>
         </article>
@@ -708,8 +708,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       return res.text();
     }
 
-    const BAKE_SIZE = 2048;
-    const MIP_LEVELS = 12; // 2048 -> 1
     let gpu = null;
     let currentAssetSrc = "";
     let loadSeq = 0;
@@ -756,22 +754,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
       });
 
-      const makeBakeTex = () => {
+      function makeBakeTex(width, height) {
+        const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
         const tex = device.createTexture({
-          size: [BAKE_SIZE, BAKE_SIZE, 1],
-          mipLevelCount: MIP_LEVELS,
+          size: [width, height, 1],
+          mipLevelCount,
           format: "rgba8unorm",
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
         });
-        const mips = Array.from({ length: MIP_LEVELS }, (_, level) =>
+        const mips = Array.from({ length: mipLevelCount }, (_, level) =>
           tex.createView({ baseMipLevel: level, mipLevelCount: 1 })
         );
         return { tex, full: tex.createView(), mips };
-      };
-
-      const albedoTex = makeBakeTex();
-      const normalTex = makeBakeTex();
-      const anisoTex = makeBakeTex();
+      }
 
       const mipBlitModule = device.createShaderModule({ code: MIPMAP_BLIT_WGSL });
       const blitPipeline = device.createRenderPipeline({
@@ -803,11 +798,29 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
       gpu = {
         device, context, format: baseFormat, srgbFormat, uniformBuffer,
-        albedoTex, normalTex, anisoTex,
+        makeBakeTex,
         blitPipeline, mipSampler, finalSampler,
         pipeline: null, bindGroup: null
       };
       return gpu;
+    }
+
+    function prepareBakeTextures(g, wgsl) {
+      // Match src/lib.rs: the last directive in the expanded material wins.
+      const prefix = "// @bake-size ";
+      const directive = wgsl.split("\n").findLast(line => line.trim().startsWith(prefix));
+      const size = directive ? directive.trim().slice(prefix.length) : "2048x2048";
+      const [width, height] = size.split("x").map(Number);
+      if (!/^\d+x\d+$/.test(size) || !width || !height ||
+          Math.max(width, height) > g.device.limits.maxTextureDimension2D) {
+        throw new Error(`Unsupported bake size: ${size}`);
+      }
+      if (g.albedoTex?.tex.width === width && g.albedoTex.tex.height === height) return;
+      g.pipeline = g.bindGroup = null;
+      for (const key of ["albedoTex", "normalTex", "anisoTex"]) {
+        g[key]?.tex.destroy();
+        g[key] = g.makeBakeTex(width, height);
+      }
     }
 
     function genMipmaps(g, encoder, mipViews) {
@@ -836,6 +849,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     async function loadMaterialIntoGpu(asset) {
       const seq = ++loadSeq;
+      currentAssetSrc = "";
       modalFallback.style.display = "none";
       modalReset.style.display = "none";
       viewerHint.classList.add("hidden");
@@ -866,6 +880,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         const module = g.device.createShaderModule({ code: wgsl });
 
         if (hasBake) {
+          prepareBakeTextures(g, wgsl);
           const targets = isMrt
             ? [{ format: "rgba8unorm" }, { format: "rgba8unorm" }, { format: "rgba8unorm" }]
             : [{ format: "rgba8unorm" }];
@@ -950,14 +965,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       }
     }
 
-    function getDefaultZoom() {
-      const w = Math.max(canvas.clientWidth, 1);
-      const h = Math.max(canvas.clientHeight, 1);
-      const aspect = w / h;
-      // Fit the full 3D sphere horizontally inside portrait mobile viewports
-      return aspect < 0.92 ? Math.min(2.3, 0.96 / aspect) : 1.0;
-    }
-
     let hintTimer = 0;
     function showViewerHint() {
       viewerHint.textContent = isCoarsePointer()
@@ -975,18 +982,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     function resetCamera() {
       quat = [0, 0, 0, 1];
-      zoom = getDefaultZoom();
+      zoom = 1.0;
       requestRender();
     }
 
     function draw() {
       rafPending = false;
       if (!gpu || !gpu.pipeline || !modal.classList.contains("open")) return;
-      const maxDpr = isCoarsePointer() ? 1.75 : 2;
-      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-      const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-      const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
+      const limit = gpu.device.limits.maxTextureDimension2D;
+      const dpr = Math.min(window.devicePixelRatio || 1, limit / Math.max(canvas.clientWidth, canvas.clientHeight, 1));
+      const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+      const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+      if (!gpu.configured || canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
         gpu.context.configure({
@@ -995,6 +1002,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
           viewFormats: gpu.format === gpu.srgbFormat ? [] : [gpu.srgbFormat],
           alphaMode: "opaque"
         });
+        gpu.configured = true;
       }
 
       // 64-byte Uniforms layout matching shaders/core/preview.wgsl
@@ -1047,7 +1055,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       pinchDist = 0;
       if (currentAssetSrc !== asset.src) {
         quat = [0, 0, 0, 1];
-        zoom = getDefaultZoom();
+        zoom = 1.0;
         loadMaterialIntoGpu(asset);
       } else {
         modalReset.style.display = gpu && gpu.pipeline ? "inline-flex" : "none";
@@ -1131,11 +1139,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         tapMoved = true;
         hideViewerHint();
       }
-      const h = Math.max(canvas.clientHeight, 1);
+      const shortSide = Math.max(1, Math.min(canvas.clientWidth, canvas.clientHeight));
       const z = Math.max(zoom, 0.45);
       // Exact 1:1 perspective-matched arcball drag copied from src/main.rs
       const frontDist = Math.max(2.75 * z - 1.0, 0.18);
-      const radPerPx = (2.0 / h) * (frontDist / 2.1);
+      const radPerPx = (2.0 / shortSide) * (frontDist / 2.1);
       const qY = qAxis(0, 1, 0, -dx * radPerPx);
       const qX = qAxis(1, 0, 0, -dy * radPerPx);
       quat = qNorm(qMul(quat, qMul(qY, qX)));

@@ -375,6 +375,8 @@ fn eval_single_jersey(uv: vec2<f32>) -> JerseyEval {
     return JerseyEval(h, slope, fiber_dir, loop_mask, ao, course_rnd, wale_rnd, fiber_twist);
 }
 
+// Default for both native and gallery previews. A later directive overrides it.
+// @bake-size 2048x2048
 struct BakeOutput {
     @location(0) albedo_rough: vec4<f32>,
     @location(1) normal_height: vec4<f32>,

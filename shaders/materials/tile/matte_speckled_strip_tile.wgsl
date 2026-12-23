@@ -222,6 +222,8 @@ fn fbm3(p: vec3<f32>) -> f32 {
 @group(0) @binding(3) var tile_normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var tile_aniso_tex: texture_2d<f32>;
 
+// Default for both native and gallery previews. A later directive overrides it.
+// @bake-size 2048x2048
 struct BakeOutput {
     @location(0) albedo_rough: vec4<f32>,
     @location(1) normal_height: vec4<f32>,
