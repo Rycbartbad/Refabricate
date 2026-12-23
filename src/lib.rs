@@ -214,10 +214,17 @@ impl MaterialPipeline {
 
         // Keep the previous pipeline's textures intact until the whole bake succeeds.
         device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let bake_size = if surface_bake.is_some() {
+            // Match GRID and SPAN in terrazzo/_atlas.wgsl: 96 texels per edge.
+            let cell = 2048 + 2 * 96;
+            [3 * cell, 2 * cell]
+        } else {
+            [2048; 2]
+        };
         let textures: Vec<_> = (0..count)
-            .map(|_| create_baked_texture_views(device, "Baked Material", 2048))
+            .map(|_| create_baked_texture_views(device, "Baked Material", bake_size))
             .collect();
-        let fallback = (count < 3).then(|| create_baked_texture_views(device, "Unused", 1).0);
+        let fallback = (count < 3).then(|| create_baked_texture_views(device, "Unused", [1; 2]).0);
         let view = |i: usize| {
             textures
                 .get(i)
@@ -421,16 +428,16 @@ const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 fn create_baked_texture_views(
     device: &wgpu::Device,
     label: &str,
-    size: u32,
+    [width, height]: [u32; 2],
 ) -> (wgpu::TextureView, Vec<wgpu::TextureView>) {
-    let mip_level_count = size.ilog2() + 1;
+    let mip_level_count = width.max(height).ilog2() + 1;
     let format = BAKE_FORMAT;
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
-            width: size,
-            height: size,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count,
