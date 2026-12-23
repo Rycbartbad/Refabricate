@@ -1,82 +1,44 @@
 // #include "core/material.wgsl"
-// =========================================================================
-// shaders/materials/metal/hammered_black_paint.wgsl
-// 廉价银灰防锈漆（油漆厚涂流动结坨 + 偶发小圆漆粒与气泡小凸起 + 无金属光泽纯电介质哑漆）
-//
-// 物理制作工艺与表面肌理层级：
-//   1. flowed_curds    : 廉价黏稠银灰防锈漆厚涂后流动、流挂、收缩形成的连续起伏厚漆坨底
-//                        （正交旋转平滑 Billow 凸起浪块，赋予漆膜自然的黏稠厚重不规则轮廓）
-//   2. coalesced_lumps : 多尺度顺流拉扯并因表面张力黏连融合的凸起漆坨与坨块群
-//                        （无奇点平滑流向 + 非折叠域扭曲 + C2 紧支集 Metaball 表面张力融连，
-//                         形成顺流聚簇、融连疙瘩坨块与流挂坨粒，绝非规则锤纹凹坑）
-//   3. beads_bubbles   : 源自粗糙廉价施工工艺的偶发次级微凸起（骑跨于流动坨块与漆膜之上）：
-//                        - 偶发油漆小圆粒（未过滤漆渣/飞溅凝结的小圆珠，饱满小圆顶）
-//                        - 偶发气泡小凸起（粗糙刷涂裹入空气形成的饱满绷紧小气泡鼓包，
-//                          其中少数表皮微塌/微破，呈现带微小凹心针眼的圆形气泡环凸）
-//   4. dry_paint_crust : 廉价防锈漆（高比例哑光体质填料）固化后的干哑微糙漆皮微肌理
-//   5. macro_coat_warp : 非周期 3D 涂布厚薄不均（厚涂密坨区 vs 较平流平区）与垂坠流挂缓浪
-//   6. sparse_3d_defects: 非周期 3D 稀疏独立厚漆坨、零星圆漆粒与小气泡凸起（打破一切周期重复）
-//   7. pure_dielectric : 实拍提取的冷调银灰/铁灰纯非金属廉价防锈漆光学模型（零金属光泽层，
-//                        以银灰漫反射立体明暗 + 高粗糙度低 F0 纯电介质宽柔掠射还原实拍色阶）
-//
-// 宿主精度适配（零修改 src/renderer.rs 与 shaders/core/）：
-//   - 法线采用 NORMAL_PACK_SCALE = 1.25 打包进 Rgba8Unorm（最大坡度 ±0.800 ≈ ±38.7°），
-//     完整保留饱满漆坨、小圆漆粒与绷紧气泡肩坡不裁切；WebGPU 渲染目标 tex_v = 1 - in.uv.y，
-//     故烘焙法线 Y 分量取 +∂H/∂in.uv.y = -∂H/∂tex_v，确保全向严格呈真实 3D 凸起极性
-//   - Albedo 在 fs_bake 中按 sRGB 编码存储并在 fs_main 解回线性，保护暗部夹缝色阶精度
-// =========================================================================
-
 // #include "core/noise.wgsl"
 
-// ==========================================
-// 可调核心参数（方便按实拍图精细微调）
-// ==========================================
-const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.150, 0.152, 0.156); // 按支架实拍图提取的深炭灰/偏黑银灰廉价防锈漆基色 (sRGB，纯非金属哑漆)
-const BASE_ROUGHNESS: f32        = 0.565;  // 纯非金属廉价防锈漆干哑～微蛋壳粗糙度（无湿亮与金属光泽）
+// Matte black paint: baked flow relief and pores, with nonperiodic 3D defects.
+const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.150, 0.152, 0.156);
+const BASE_ROUGHNESS: f32        = 0.565;
 const PAINT_REPEAT_M = 0.150;
 const DEFECT_DOMAIN_M = 0.159;
-const NORMAL_PACK_SCALE: f32     = 1.25;   // 法线 8-bit 打包缩放（最大坡度 ±0.800 ≈ ±38.7°，完整保留气泡与小圆粒坡度）
+const NORMAL_PACK_SCALE: f32     = 1.25;
 
-const LUMP_RELIEF_AMP: f32       = 1.44;   // 流动结坨凸粒与融连坨块的饱满立体起伏强度
-const FLOW_CURD_AMP: f32         = 1.16;   // 黏稠漆膜流动汇集厚漆坨底与连续起伏浪块强度
-const BEAD_BUBBLE_AMP: f32       = 1.04;   // 流动坨块之上偶发油漆小圆粒与气泡小凸起强度（粗糙廉价工艺特征）
-const DRY_CRUST_AMP: f32         = 1.00;   // 廉价油漆固化干哑微糙漆皮与坨面不规则微肌理强度
-const CREVICE_AO_STRENGTH: f32   = 0.44;   // 密集漆坨夹缝自然环境微遮挡（平滑区与掠射顶边保持干净无灰斑）
-const MACRO_UNEVEN_AMP: f32      = 0.68;   // 3D 非周期涂布厚薄不均（密坨区 vs 较平流平区）调制强度
-const SPARSE_3D_AMP: f32         = 0.62;   // 3D 非周期稀疏圆漆粒与气泡小凸起强度
-const WEAR_DUST_AMP: f32         = 0.44;   // 3D 轻薄浮尘发哑斑驳与柔和手蹭哑光差强度
+const LUMP_RELIEF_AMP: f32       = 1.16;
+const FLOW_CURD_AMP: f32         = 1.16;
+const BEAD_BUBBLE_AMP: f32       = 1.04;
+const DRY_CRUST_AMP: f32         = 1.00;
+const CREVICE_AO_STRENGTH: f32   = 0.44;
+const MACRO_UNEVEN_AMP: f32      = 0.68;
+const SPARSE_3D_AMP: f32         = 0.62;
+const WEAR_DUST_AMP: f32         = 0.44;
+const PORE_THRESHOLD = 0.20;
+const PORE_DECAY_LENGTHS = vec2f(0.00180, 0.00322);
+const PORE_BLEND_WIDTHS = vec2f(0.00020, 0.00110);
+const PORE_SPECULAR_RETENTION = 0.50;
 
 @group(0) @binding(1) var paint_tex: texture_2d<f32>;
 @group(0) @binding(2) var paint_sampler: sampler;
 @group(0) @binding(3) var paint_normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var paint_mask_tex: texture_2d<f32>;
 
-// ==========================================
-// 1. 严格无缝正交旋转整数晶格 + 流动融连漆坨 + 偶发圆粒/气泡凸起 MRT 烘焙（2048×2048）
-// ==========================================
-
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
 }
 
-// 整数位混合 2D 哈希（显式括号兼容 Chromium Tint 与原生 Naga，零浮点 FMA 跳变）
-fn hash21_int(ip: vec2<i32>, seed: i32) -> f32 {
-    var h = (bitcast<u32>(ip.x) * 374761393u)
-          ^ (bitcast<u32>(ip.y) * 668265263u)
-          ^ (bitcast<u32>(seed) * 2147483647u);
-    h = (h ^ (h >> 13u)) * 1274126177u;
-    h = h ^ (h >> 16u);
-    return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+fn seeded_hash(ip: vec2i, seed: i32) -> f32 {
+    return dh_hash31(vec3f(vec2f(ip), f32(seed)));
 }
 
-fn hash22_int(ip: vec2<i32>, seed: i32) -> vec2<f32> {
-    return vec2<f32>(
-        hash21_int(ip, seed),
-        hash21_int(ip + vec2<i32>(137, 293), seed + 97),
-    );
+fn seeded_jitter(ip: vec2i, seed: i32) -> vec2f {
+    return dh_hash33(vec3f(vec2f(ip), f32(seed))).xy;
 }
 
-// 精确正交整数矩阵 M = [[a, -b], [b, a]] 的环面取模（无符号 u32 偏移规避 DX12 负余数接缝）
+// Unsigned offset avoids negative-remainder seams on DX12.
 fn wrap_rot_cell(c: vec2<i32>, a: i32, b: i32) -> vec2<i32> {
     let det = a * a + b * b;
     let u_num = a * c.x + b * c.y;
@@ -93,7 +55,6 @@ fn rot_uv(uv: vec2<f32>, a: i32, b: i32) -> vec2<f32> {
     return vec2<f32>(af * uv.x - bf * uv.y, bf * uv.x + af * uv.y);
 }
 
-// 旋转无缝 C2 五次平滑值噪声（各层独立旋转角，彻底消除横竖网格方向感）
 fn tile_noise_rot(uv: vec2<f32>, a: i32, b: i32, seed: i32) -> f32 {
     let p = rot_uv(uv, a, b);
     let i = floor(p);
@@ -101,15 +62,14 @@ fn tile_noise_rot(uv: vec2<f32>, a: i32, b: i32, seed: i32) -> f32 {
     let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let ii = vec2<i32>(i);
 
-    let n00 = hash21_int(wrap_rot_cell(ii + vec2<i32>(0, 0), a, b), seed);
-    let n10 = hash21_int(wrap_rot_cell(ii + vec2<i32>(1, 0), a, b), seed);
-    let n01 = hash21_int(wrap_rot_cell(ii + vec2<i32>(0, 1), a, b), seed);
-    let n11 = hash21_int(wrap_rot_cell(ii + vec2<i32>(1, 1), a, b), seed);
+    let n00 = seeded_hash(wrap_rot_cell(ii + vec2<i32>(0, 0), a, b), seed);
+    let n10 = seeded_hash(wrap_rot_cell(ii + vec2<i32>(1, 0), a, b), seed);
+    let n01 = seeded_hash(wrap_rot_cell(ii + vec2<i32>(0, 1), a, b), seed);
+    let n11 = seeded_hash(wrap_rot_cell(ii + vec2<i32>(1, 1), a, b), seed);
     return mix(mix(n00, n10, w.x), mix(n01, n11, w.x), w.y);
 }
 
-// 精确上三角整数剪切矩阵 M = [[fx, sx], [0, fy]] 的各向异性环面取模（无符号 u32 偏移规避 DX12 负余数接缝）
-// 用于构造沿重力竖直拉长且微微斜摆的严格无缝流挂纹理与「向下流动→底部结坨」单元晶格
+// Wrap the sheared lattice with M = [[fx, sx], [0, fy]].
 fn wrap_aniso_cell(c: vec2<i32>, fx: i32, fy: i32, sx: i32) -> vec2<i32> {
     let cy_pos = u32(c.y + fy * 256);
     let fy_u = u32(fy);
@@ -124,7 +84,6 @@ fn aniso_uv(uv: vec2<f32>, fx: i32, fy: i32, sx: i32) -> vec2<f32> {
     return vec2<f32>(f32(fx) * uv.x + f32(sx) * uv.y, f32(fy) * uv.y);
 }
 
-// 各向异性无缝 C2 五次平滑值噪声（fx > fy 时沿重力纵向拉长，形成自然流挂帷幕与垂坠流道）
 fn tile_noise_aniso(uv: vec2<f32>, fx: i32, fy: i32, sx: i32, seed: i32) -> f32 {
     let p = aniso_uv(uv, fx, fy, sx);
     let i = floor(p);
@@ -132,14 +91,13 @@ fn tile_noise_aniso(uv: vec2<f32>, fx: i32, fy: i32, sx: i32, seed: i32) -> f32 
     let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let ii = vec2<i32>(i);
 
-    let n00 = hash21_int(wrap_aniso_cell(ii + vec2<i32>(0, 0), fx, fy, sx), seed);
-    let n10 = hash21_int(wrap_aniso_cell(ii + vec2<i32>(1, 0), fx, fy, sx), seed);
-    let n01 = hash21_int(wrap_aniso_cell(ii + vec2<i32>(0, 1), fx, fy, sx), seed);
-    let n11 = hash21_int(wrap_aniso_cell(ii + vec2<i32>(1, 1), fx, fy, sx), seed);
+    let n00 = seeded_hash(wrap_aniso_cell(ii + vec2<i32>(0, 0), fx, fy, sx), seed);
+    let n10 = seeded_hash(wrap_aniso_cell(ii + vec2<i32>(1, 0), fx, fy, sx), seed);
+    let n01 = seeded_hash(wrap_aniso_cell(ii + vec2<i32>(0, 1), fx, fy, sx), seed);
+    let n11 = seeded_hash(wrap_aniso_cell(ii + vec2<i32>(1, 1), fx, fy, sx), seed);
     return mix(mix(n00, n10, w.x), mix(n01, n11, w.x), w.y);
 }
 
-// 各向异性平滑凸起 Billow 场（构造沿重力纵向流淌的黏稠漆流带与窄流沟）
 fn smooth_billow_aniso(uv: vec2<f32>, fx: i32, fy: i32, sx: i32, softness: f32, seed: i32) -> f32 {
     let v = tile_noise_aniso(uv, fx, fy, sx, seed) * 2.0 - 1.0;
     let b_raw = sqrt(v * v + softness);
@@ -148,9 +106,7 @@ fn smooth_billow_aniso(uv: vec2<f32>, fx: i32, fy: i32, sx: i32, softness: f32, 
     return clamp((b_raw - b_min) / max(b_max - b_min, 0.001), 0.0, 1.0);
 }
 
-// 无奇点重力主导向流场：
-// 因 WebGPU 渲染目标中 tex_v = 1.0 - in.uv.y，fs_main 竖直面上世界重力向下(-Y)严格对应 fs_bake 的 +in.uv.y (ang = +π/2)。
-// 角度随黏稠流挂在 ±16° 内连贯缓摆，保证所有流痕、垂坠结坨与气泡均受同一重力方向牵引。
+// Gravity points toward +Y in bake UVs.
 fn paint_flow_dir(uv: vec2<f32>) -> vec2<f32> {
     let a1 = (tile_noise_aniso(uv + vec2<f32>(0.17, 0.39), 5, 3, 1, 101) - 0.5) * 0.42;
     let a2 = (tile_noise_aniso(uv + vec2<f32>(0.63, 0.21), 9, 5, -2, 211) - 0.5) * 0.18;
@@ -158,8 +114,6 @@ fn paint_flow_dir(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(cos(ang), sin(ang));
 }
 
-// 重力下坠流挂域扭曲（水平有机缓摆 meander + 竖直下垂帷幕拉扯 festoon + 细粒度流体揉捏，严格非折叠）
-// 采样 y 减去正的下垂量，使较厚流道中心将上方漆膜向 +in.uv.y（世界下方）拖出自然 U 形流挂舌与连贯波浪
 fn paint_flow_warp(uv: vec2<f32>) -> vec2<f32> {
     let mx1 = tile_noise_aniso(uv + vec2<f32>(0.13, 0.41), 6, 3, 1, 307) - 0.5;
     let mx2 = tile_noise_aniso(uv + vec2<f32>(0.37, 0.83), 13, 7, -2, 521) - 0.5;
@@ -172,7 +126,6 @@ fn paint_flow_warp(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(wx, wy);
 }
 
-// 区域流挂结坨疏密场（沿重力纵向拉长，呈现竖向流道厚涂汇集带与较平流平带交替）
 fn eval_clump_density(uv: vec2<f32>) -> f32 {
     let d1 = tile_noise_aniso(uv + vec2<f32>(0.29, 0.71), 5, 3, 1, 911);
     let d2 = tile_noise_aniso(uv + vec2<f32>(0.81, 0.17), 10, 5, -2, 977);
@@ -181,13 +134,36 @@ fn eval_clump_density(uv: vec2<f32>) -> f32 {
     return mix(0.46, 1.0, smoothstep(0.16, 0.84, raw));
 }
 
-// 1) 各向异性无缝「向下流动 → 底部汇集结坨」黏稠漆流 Metaball 凸起场
-//    采用物理毛细垂坠映射 g(u_s) = u_s - k_sag / (1 + u_s^2)：
-//      - 轮廓上下两端严格圆润光滑（C∞ 表面张力圆弧，彻底杜绝尖头三角锥/水滴贴纸感）；
-//      - 上半段坡度平缓拉长，与上方连续流挂漆膜自然融接（低后退接触角）；
-//      - 最高厚点顺重力下沉至下半腹并微鼓出圆润垂坠下唇（高前进接触角），形成真实的「流挂最后结坨」；
-//    大半径高重叠 + 表面张力指数融连，使相邻流痕自然聚合成连片不规则流挂疙瘩与垂坠波浪。
-// 返回 vec2(h_lump, head_pool_sum)
+fn flow_coordinates(rel: vec2f, shear: f32, aspect: f32, flow: vec2f, angle: f32) -> vec2f {
+    let p = vec2f(rel.x - shear * rel.y, rel.y * aspect);
+    let c = cos(angle);
+    let s = sin(angle);
+    let axis = vec2f(flow.x * c - flow.y * s, flow.x * s + flow.y * c);
+    return vec2f(dot(p, axis), dot(p, vec2f(-axis.y, axis.x)));
+}
+
+fn sagged_axis(s: f32, sag: f32) -> f32 {
+    return s - sag / (1.0 + s * s);
+}
+
+fn rounded_core(radius_sq: f32, shape: vec2f) -> f32 {
+    let w = max(1.0 - radius_sq, 0.0);
+    return w * w * (shape.x + shape.y * w);
+}
+
+fn soft_wake(radius_sq: f32, amplitude: f32) -> f32 {
+    let w = max(1.0 - radius_sq, 0.0);
+    return w * w * w * amplitude;
+}
+
+fn run_cell_fade(rel: vec2f) -> f32 {
+    // An outgoing cell is at least 1.18 away along one grid axis.
+    let t = clamp((vec2f(1.17) - abs(rel)) / 0.23, vec2f(0.0), vec2f(1.0));
+    let fade = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    return fade.x * fade.y;
+}
+
+// Returns run relief and pooling at the downstream end.
 fn tile_flow_runs_aniso(
     uv: vec2<f32>,
     fx: i32,
@@ -201,7 +177,8 @@ fn tile_flow_runs_aniso(
     elong_max: f32,
     k_plump: f32,
     flow_uv: vec2<f32>,
-    seed: i32
+    seed: i32,
+    irregular: bool
 ) -> vec2<f32> {
     let p = aniso_uv(uv, fx, fy, sx);
     let i = floor(p);
@@ -219,89 +196,76 @@ fn tile_flow_runs_aniso(
             let off_i = vec2<i32>(x, y);
             let cell = wrap_aniso_cell(ii + off_i, fx, fy, sx);
 
-            let occ_rnd = hash21_int(cell, seed + 13);
+            let occ_rnd = seeded_hash(cell, seed + 13);
             if (occ_rnd > base_occ) { continue; }
 
             let prio = occ_rnd / max(base_occ, 0.001);
             let dens_gate = smoothstep(prio * 0.56 - 0.18, prio * 0.56 + 0.34, density);
             if (dens_gate < 0.004) { continue; }
 
-            let jitter = hash22_int(cell, seed + 79);
+            let jitter = seeded_jitter(cell, seed + 79);
             let center = vec2<f32>(f32(x), f32(y)) + 0.18 + jitter * 0.64;
             let rel = f - center;
 
-            // 将各向异性格点偏移映射回水平尺度为 1 的物理各向同性位移（d_phys.y = + 为世界重力向下）
-            let d_phys = vec2<f32>(rel.x - shear_ratio * rel.y, rel.y * aniso);
+            let r_sz   = seeded_hash(cell, seed + 193);
+            let r_el   = seeded_hash(cell, seed + 311);
+            let r_ang  = seeded_hash(cell, seed + 439);
+            let r_skw  = seeded_hash(cell, seed + 577);
+            let r_amp  = seeded_hash(cell, seed + 709);
+            let r_bend = seeded_hash(cell, seed + 827);
 
-            let r_sz   = hash21_int(cell, seed + 193);
-            let r_el   = hash21_int(cell, seed + 311);
-            let r_ang  = hash21_int(cell, seed + 439);
-            let r_skw  = hash21_int(cell, seed + 577);
-            let r_amp  = hash21_int(cell, seed + 709);
-            let r_bend = hash21_int(cell, seed + 827);
-
-            // 顺重力主方向流动并带自然微偏摆（±13°），不同流束可相互错位汇合结坨
-            let ang_j = (r_ang - 0.5) * 0.46;
-            let cj = cos(ang_j);
-            let sj = sin(ang_j);
-            let axis = vec2<f32>(flow_uv.x * cj - flow_uv.y * sj, flow_uv.x * sj + flow_uv.y * cj);
-            let perp = vec2<f32>(-axis.y, axis.x);
-
-            let s = dot(d_phys, axis);
-            let t = dot(d_phys, perp);
+            let st = flow_coordinates(rel, shear_ratio, aniso, flow_uv, (r_ang - 0.5) * 0.46);
+            let s = st.x;
+            let t = st.y;
 
             let rad = mix(rad_min, rad_max, r_sz) * mix(0.88, 1.10, dens_gate);
             let elong = mix(elong_min, elong_max, r_el);
             let rad_s = min(rad * elong, 0.72 * aniso);
             let rad_t = min(rad * mix(0.86, 1.14, jitter.x), 0.94);
 
-            // 归一化顺流坐标 u_s（+ 向下）与带柔和有机弯曲的横向坐标 u_t
             let u_s = s / max(rad_s, 0.06);
             let bend1 = (r_bend - 0.5) * 0.34;
             let bend2 = (r_skw - 0.5) * 0.22;
             let u_s_cl = u_s / sqrt(1.0 + 0.55 * u_s * u_s);
-            // 仅作极克制 ±8% 梨形丰满度调制，保持轮廓完全圆润不尖锐
-            let pear_w = 1.0 + 0.08 * u_s_cl;
-            let t_m = t - (bend1 * u_s_cl + bend2 * u_s_cl * u_s_cl) * rad_t;
+            var pear_w = 1.0 + 0.08 * u_s_cl;
+            var t_m = t - (bend1 * u_s_cl + bend2 * u_s_cl * u_s_cl) * rad_t;
+            var pool_width = 1.06;
+            var pool_shift = 0.36;
+            if (irregular) {
+                let phase = (u_s + r_bend - 0.5) * mix(3.0, 5.0, r_el);
+                let tip = smoothstep(-0.1, 0.85, u_s);
+                pear_w *= 1.0 + mix(0.14, 0.28, r_sz) * sin(phase + r_skw * 6.2831853);
+                t_m -= rad_t * (sin(phase) * 0.20 + (r_ang - 0.5) * 0.58 * tip);
+                pool_width = mix(0.72, 1.21, r_amp);
+                pool_shift = mix(0.19, 0.53, r_bend);
+            }
             let u_t = t_m / max(rad_t * pear_w, 0.06);
 
-            // 毛细垂坠映射：峰值自然沉降至下半腹（u_s ≈ +0.42），上坡缓长融进漆膜，下唇饱满圆陡
+            // Shift the run's peak downstream.
             let k_sag = mix(0.36, 0.56, r_skw);
-            let g_s = u_s - k_sag / (1.0 + u_s * u_s);
-            let u_body = g_s * g_s + u_t * u_t;
+            let g_s = sagged_axis(u_s, k_sag);
+            let k_body = rounded_core(g_s * g_s + u_t * u_t, vec2f(0.42, 0.58));
 
-            var k_body: f32 = 0.0;
-            if (u_body < 1.0) {
-                let omb = 1.0 - u_body;
-                // 柔润饱满的圆丘截面（(1-u)^2 与 (1-u)^3 混合，表面张力平滑融合无硬圈边）
-                k_body = omb * omb * (0.42 + 0.58 * omb);
-            }
+            let s_p = (s - rad_s * pool_shift) / max(rad * mix(0.84, 1.08, r_skw), 0.06);
+            let t_p = t_m / max(rad_t * pool_width, 0.06);
+            let g_p = sagged_axis(s_p, 0.34);
+            let k_pool = rounded_core(g_p * g_p + t_p * t_p, vec2f(0.35, 0.65));
 
-            // 底部汇集结坨微膨隆：在流痕下腹（s ≈ +0.36*rad_s）叠加饱满圆润结坨，强化「流到最后结坨」厚重感
-            let s_p = (s - rad_s * 0.36) / max(rad * mix(0.84, 1.08, r_skw), 0.06);
-            let t_p = t_m / max(rad_t * 1.06, 0.06);
-            let g_p = s_p - 0.34 / (1.0 + s_p * s_p);
-            let u_pool = g_p * g_p + t_p * t_p;
-            var k_pool: f32 = 0.0;
-            if (u_pool < 1.0) {
-                let omp = 1.0 - u_pool;
-                k_pool = omp * omp * (0.35 + 0.65 * omp);
-            }
-
-            // 上方柔和宽晕流道引痕（低矮圆润地融进漆膜，呈现上方油漆向下滑落的连贯流路而非尖刺）
+            // Shallow upstream trail.
             let s_tr = (s + rad_s * 0.54) / max(min(rad_s * 0.96, 0.74 * aniso), 0.08);
             let t_tr = t_m / max(rad_t * 0.76, 0.06);
-            let u_tr = s_tr * s_tr + t_tr * t_tr;
-            var k_tr: f32 = 0.0;
-            if (u_tr < 1.0) {
-                let omt = 1.0 - u_tr;
-                k_tr = omt * omt * omt * 0.44;
-            }
+            let k_tr = soft_wake(s_tr * s_tr + t_tr * t_tr, 0.44);
 
             let k_run = k_body * 0.68 + k_pool * 0.62 * (1.0 - 0.34 * k_body) + k_tr * (1.0 - 0.62 * k_body);
             if (k_run <= 0.0005) { continue; }
 
-            let amp = mix(0.54, 1.08, r_amp) * dens_gate;
+            var amp = mix(0.54, 1.08, r_amp) * dens_gate;
+            if (irregular) {
+                // Fade before a cell leaves the 3x3 neighborhood (minimum distance 1.18).
+                amp *= 1.0 - smoothstep(0.94, 1.17, max(abs(rel.x), abs(rel.y)));
+            } else {
+                amp *= run_cell_fade(rel);
+            }
             m_sum += amp * k_run;
             head_sum += amp * (k_pool * 0.76 + k_body * 0.24);
         }
@@ -314,13 +278,7 @@ fn tile_flow_runs_aniso(
     return vec2<f32>(h_lump, h_pool);
 }
 
-// 2) 偶发「重力微坠油漆颗粒」与「受剪切变形圆润气泡」层（骑跨于流挂坨块之上的粗糙廉价工艺微缺陷）
-//    - 仅以低占空比偶发出现（prob ~ 0.075~0.088），绝不密铺成麻点
-//    - 同样采用 C∞ 圆润毛细垂坠映射 g(u_s) = u_s - k_sag / (1 + u_s^2) + 左右有机非对称 + 漆膜包裹流尾：
-//      * 流坠漆粒（~48%）：圆润拉长的垂坠油漆小珠（上坡顺流带漆膜拖尾融进下方流痕，下腹微鼓微弯，零尖角零正圆）
-//      * 变形气泡鼓包（~43%）：被流动厚漆包裹并受重力剪切拉长的圆润软梨/弯卵泡，边缘软融无玻璃珠硬环
-//      * 极偶发微塌流挂气泡（~9%）：因气泡上壁被重力拉薄，浅凹心略偏中上部，下缘挂圆润厚唇
-// 返回 vec3(height_delta, bead_bubble_mask, bubble_pinhole_mask)
+// Returns height delta, bead/blister coverage, and collapsed-blister coverage.
 fn tile_beads_and_bubbles_flow(
     uv: vec2<f32>,
     fx: i32,
@@ -350,223 +308,175 @@ fn tile_beads_and_bubbles_flow(
             let off_i = vec2<i32>(x, y);
             let cell = wrap_aniso_cell(ii + off_i, fx, fy, sx);
 
-            let rnd = hash21_int(cell, seed + 17);
-            if (rnd > prob) { continue; }
+            if (seeded_hash(cell, seed + 17) > prob) { continue; }
 
-            let jitter = hash22_int(cell, seed + 83);
+            let jitter = seeded_jitter(cell, seed + 83);
             let center = vec2<f32>(f32(x), f32(y)) + 0.20 + jitter * 0.60;
-            let rel = f - center;
-            let d_phys = vec2<f32>(rel.x - shear_ratio * rel.y, rel.y * aniso);
+            let kind = seeded_hash(cell, seed + 313);
+            let blister = kind >= 0.48;
+            let stretch = seeded_hash(cell, seed + 587);
+            let radius = mix(rad_min, rad_max, seeded_hash(cell, seed + 197));
+            let tilt = (seeded_hash(cell, seed + 719) - 0.5) * 0.44;
+            let local_pos = flow_coordinates(f - center, shear_ratio, aniso, flow_uv, tilt);
+            let radii = vec2f(
+                min(radius * select(mix(1.32, 1.72, stretch), mix(1.22, 1.54, stretch), blister), 0.74 * aniso),
+                radius * select(mix(0.86, 1.05, jitter.x), mix(0.86, 1.06, jitter.y), blister)
+            );
 
-            let r_sz   = hash21_int(cell, seed + 197);
-            let r_kind = hash21_int(cell, seed + 313);
-            let r_amp  = hash21_int(cell, seed + 443);
-            let r_el   = hash21_int(cell, seed + 587);
-            let r_ang  = hash21_int(cell, seed + 719);
-            let r_bend = hash21_int(cell, seed + 863);
-            let r_asym = hash21_int(cell, seed + 991);
+            let along = local_pos.x / max(radii.x, 0.04);
+            let softened_along = along / sqrt(1.0 + 0.55 * along * along);
+            let lean = (seeded_hash(cell, seed + 863) - 0.5) * 0.34;
+            let asymmetry = (seeded_hash(cell, seed + 991) - 0.5) * 0.28;
+            let bend = lean * softened_along
+                     + asymmetry * select(0.45, 0.42, blister) * softened_along * softened_along;
+            let across = local_pos.y - bend * radii.y * select(0.65, 0.60, blister);
+            let side = across / sqrt(across * across + radii.y * radii.y * 0.45);
+            let width_skew = 1.0 + asymmetry * select(0.24, 0.22, blister) * side;
+            let taper = 1.0 + select(0.08, 0.07, blister) * softened_along;
+            let dome_uv = vec2f(
+                sagged_axis(along, select(mix(0.34, 0.48, stretch), mix(0.26, 0.40, stretch), blister)),
+                across / max(radii.y * width_skew * taper, 0.04)
+            );
+            let core = max(1.0 - dot(dome_uv, dome_uv), 0.0);
+            let shape = select(core, 0.24 + 0.76 * core, blister);
+            let dome_curve = select(2.1, 2.2, blister);
+            let dome = (1.0 - exp(-dome_curve * (core * core) * shape)) / (1.0 - exp(-dome_curve));
 
-            // 顺重力方向微斜（±13°），每颗具备独特有机微弯与轻度左右不对称
-            let ang_j = (r_ang - 0.5) * 0.44;
-            let cj = cos(ang_j);
-            let sj = sin(ang_j);
-            let axis = vec2<f32>(flow_uv.x * cj - flow_uv.y * sj, flow_uv.x * sj + flow_uv.y * cj);
-            let perp = vec2<f32>(-axis.y, axis.x);
+            let wake_uv = vec2f(
+                (local_pos.x + radii.x * select(0.62, 0.52, blister))
+                    / max(min(radii.x * select(0.96, 0.88, blister), 0.74 * aniso), 0.05),
+                across / max(radii.y * 0.88, 0.04)
+            );
+            let wake = soft_wake(dot(wake_uv, wake_uv), select(0.36, 0.26, blister));
+            let raised = dome + wake * (1.0 - select(0.68, 0.72, blister) * dome);
+            if (raised <= 0.001) { continue; }
 
-            let s = dot(d_phys, axis);
-            let t = dot(d_phys, perp);
-
-            let rad = mix(rad_min, rad_max, r_sz);
-            let amp = mix(0.68, 1.12, r_amp) * amp_scale;
-
-            let lean = (r_bend - 0.5) * 0.34;
-            let side_asym = (r_asym - 0.5) * 0.28;
-
-            if (r_kind < 0.48) {
-                // A) 偶发重力流坠油漆颗粒：圆润拉长垂坠漆珠（重心明显下沉、左右微不对称，上方带漆膜拖拽柔尾）
-                let elong = mix(1.32, 1.72, r_el);
-                let rad_s = min(rad * elong, 0.74 * aniso);
-                let rad_t = rad * mix(0.86, 1.05, jitter.x);
-                let u_s = s / max(rad_s, 0.04);
-                let u_s_cl = u_s / sqrt(1.0 + 0.55 * u_s * u_s);
-                let t_b = t - (lean * u_s_cl + side_asym * 0.45 * u_s_cl * u_s_cl) * rad_t * 0.65;
-                // C∞ 左右轻微鼓度不对称（打破镜像几何椭圆感）
-                let lr_skew = 1.0 + side_asym * 0.24 * (t_b / sqrt(t_b * t_b + rad_t * rad_t * 0.45));
-                let u_t = t_b / max(rad_t * lr_skew * (1.0 + 0.08 * u_s_cl), 0.04);
-
-                let k_sag = mix(0.34, 0.48, r_el);
-                let g_s = u_s - k_sag / (1.0 + u_s * u_s);
-                let u_r = g_s * g_s + u_t * u_t;
-
-                // 漆膜包裹颗粒向下滑移形成的柔和上方流尾（宽圆无缝融进下方漆膜，营造自然厚漆流动感）
-                let s_w = (s + rad_s * 0.62) / max(min(rad_s * 0.96, 0.74 * aniso), 0.05);
-                let t_w = t_b / max(rad_t * 0.88, 0.04);
-                let u_w = s_w * s_w + t_w * t_w;
-
-                var bead: f32 = 0.0;
-                if (u_r < 1.0) {
-                    let sr = 1.0 - u_r;
-                    bead = (1.0 - exp(-2.1 * sr * sr * sr)) / (1.0 - exp(-2.1));
-                }
-                var wake: f32 = 0.0;
-                if (u_w < 1.0) {
-                    let sw = 1.0 - u_w;
-                    wake = sw * sw * sw * 0.36;
-                }
-                let prof = bead + wake * (1.0 - 0.68 * bead);
-                if (prof > 0.001) {
-                    h_acc += prof * amp * 0.92;
-                    mask_acc = max(mask_acc, clamp(bead + wake * 0.45, 0.0, 1.0));
-                }
-            } else {
-                // B) 偶发重力变形气泡凸起：被流动漆膜包裹并剪切拉长的软梨/弯卵泡（软裙融接，彻底告别玻璃珠正圆）
-                let elong = mix(1.22, 1.54, r_el);
-                let rad_s = min(rad * elong, 0.74 * aniso);
-                let rad_t = rad * mix(0.86, 1.06, jitter.y);
-                let u_s = s / max(rad_s, 0.04);
-                let u_s_cl = u_s / sqrt(1.0 + 0.55 * u_s * u_s);
-                let t_b = t - (lean * u_s_cl + side_asym * 0.42 * u_s_cl * u_s_cl) * rad_t * 0.60;
-                let lr_skew = 1.0 + side_asym * 0.22 * (t_b / sqrt(t_b * t_b + rad_t * rad_t * 0.45));
-                let u_t = t_b / max(rad_t * lr_skew * (1.0 + 0.07 * u_s_cl), 0.04);
-
-                let k_sag = mix(0.26, 0.40, r_el);
-                let g_s = u_s - k_sag / (1.0 + u_s * u_s);
-                let u_r = g_s * g_s + u_t * u_t;
-
-                // 气泡上方流动漆皮轻微拖拽尾裙（让气泡看起来真正在厚漆膜下被重力向下牵引）
-                let s_sk = (s + rad_s * 0.52) / max(min(rad_s * 0.88, 0.74 * aniso), 0.05);
-                let t_sk = t_b / max(rad_t * 0.88, 0.04);
-                let u_sk = s_sk * s_sk + t_sk * t_sk;
-
-                var blister: f32 = 0.0;
-                if (u_r < 1.0) {
-                    let sr = 1.0 - u_r;
-                    let sr2 = sr * sr;
-                    blister = (1.0 - exp(-2.2 * sr2 * (0.24 + 0.76 * sr))) / (1.0 - exp(-2.2));
-                }
-                var skirt: f32 = 0.0;
-                if (u_sk < 1.0) {
-                    let ssk = 1.0 - u_sk;
-                    skirt = ssk * ssk * ssk * 0.26;
-                }
-                let blister_flow = blister + skirt * (1.0 - 0.72 * blister);
-                if (blister_flow <= 0.001) { continue; }
-
-                if (r_kind > 0.91) {
-                    // 极偶发微塌小气泡：上壁受重力拉薄优先微塌，圆润浅凹心略偏中上部，下腹保持饱满厚唇
-                    let s_d = (s + rad_s * 0.16) / max(rad_s * 0.48, 0.03);
-                    let t_d = t_b / max(rad_t * 0.46, 0.03);
-                    let u_d = s_d * s_d + t_d * t_d;
-                    let dimple = exp(-u_d * 2.4);
-                    let dimple_k = mix(0.20, 0.34, fract(r_kind * 37.1));
-                    let prof = blister_flow - dimple_k * dimple;
-                    h_acc += prof * amp * 0.96;
-                    mask_acc = max(mask_acc, clamp(blister_flow, 0.0, 1.0));
-                    pin_acc = max(pin_acc, clamp(dimple * dimple_k * 0.54, 0.0, 1.0));
-                } else {
-                    h_acc += blister_flow * amp * 0.96;
-                    mask_acc = max(mask_acc, clamp(blister_flow, 0.0, 1.0));
-                }
+            var profile = raised;
+            if (kind > 0.91) {
+                let pin_uv = vec2f(local_pos.x + radii.x * 0.16, across) / max(radii * vec2f(0.48, 0.46), vec2f(0.03));
+                let dimple = mix(0.20, 0.34, fract(kind * 37.1)) * exp(-dot(pin_uv, pin_uv) * 2.4);
+                profile -= dimple;
+                pin_acc = max(pin_acc, clamp(dimple * 0.54, 0.0, 1.0));
             }
+            let amplitude = mix(0.68, 1.12, seeded_hash(cell, seed + 443)) * amp_scale;
+            h_acc += profile * amplitude * select(0.92, 0.96, blister);
+            mask_acc = max(mask_acc, clamp(select(dome + wake * 0.45, raised, blister), 0.0, 1.0));
         }
     }
 
     return vec3<f32>(h_acc, clamp(mask_acc, 0.0, 1.0), clamp(pin_acc, 0.0, 1.0));
 }
 
-// 3) 连续黏稠向下流挂厚漆帷幕底（纵向流带 + 横向汇集波 + 双尺度下缘垂坠厚唇）
-fn eval_flowed_curd_sheet(w_uv: vec2<f32>, density: f32) -> vec2<f32> {
-    // 纵向流挂带（厚漆沿重力滑落形成的连续垂坠帷幕）
+struct CurdSheet {
+    height: f32,
+    coverage: f32,
+    swell_noise: f32,
+};
+
+fn eval_flowed_curd_sheet(w_uv: vec2<f32>, density: f32) -> CurdSheet {
     let b1 = smooth_billow_aniso(w_uv + vec2<f32>(0.15, 0.43), 9, 4, 1, 0.080, 5003);
     let b2 = smooth_billow_aniso(w_uv + vec2<f32>(0.59, 0.19), 15, 7, -2, 0.072, 5113);
-    // 稍宽的横向/斜向淤积结坨浪（油漆流动遇阻相互挤堆成的连片波浪坨群）
     let b3 = smooth_billow_aniso(w_uv + vec2<f32>(0.27, 0.77), 18, 12, 3, 0.078, 5231);
     let b4 = smooth_billow_aniso(w_uv + vec2<f32>(0.73, 0.51), 27, 16, -3, 0.082, 5417);
 
-    // 双尺度向下流挂底部堆积重唇：仅在厚漆波浪下缘自然堆出圆润垂坠厚坨唇
+    // Upstream offsets shift relief toward the downstream crests.
     let b1_up = smooth_billow_aniso(w_uv + vec2<f32>(0.15, 0.43 - 0.024), 9, 4, 1, 0.080, 5003);
     let b2_up = smooth_billow_aniso(w_uv + vec2<f32>(0.59, 0.19 - 0.016), 15, 7, -2, 0.072, 5113);
     let b3_up = smooth_billow_aniso(w_uv + vec2<f32>(0.27, 0.77 - 0.012), 18, 12, 3, 0.078, 5231);
     let d1 = b1_up - b1;
     let d2 = b2_up - b2;
     let d3 = b3_up - b3;
-    let lip1 = 0.5 * (d1 + sqrt(d1 * d1 + 0.014));
-    let lip2 = 0.5 * (d2 + sqrt(d2 * d2 + 0.014));
-    let lip3 = 0.5 * (d3 + sqrt(d3 * d3 + 0.014));
-    let sag_lip = clamp((lip1 * 0.44 + lip2 * 0.34 + lip3 * 0.22) * 1.60, 0.0, 0.48);
-
-    let curd_val = clamp(b1 * 0.30 + b2 * 0.28 + b3 * 0.22 + b4 * 0.12 + sag_lip * 0.60, 0.0, 1.0);
+    let sag_transfer = (d1 * 0.44 + d2 * 0.34 + d3 * 0.22) * 0.48;
+    let curd_val = b1 * 0.30 + b2 * 0.28 + b3 * 0.22 + b4 * 0.12;
     let swell = tile_noise_aniso(w_uv + vec2<f32>(0.72, 0.31), 6, 3, -1, 5351) - 0.5;
-    let curd_h = (curd_val * 0.185 * mix(0.74, 1.16, density) + swell * 0.050) * FLOW_CURD_AMP;
-    return vec2<f32>(curd_h, curd_val);
+    let curd_h = ((curd_val * mix(0.74, 1.16, density) + sag_transfer) * 0.185 + swell * 0.050) * FLOW_CURD_AMP;
+    return CurdSheet(curd_h, curd_val, swell + 0.5);
 }
 
-// 4) 组合连续黏稠流挂漆膜 + 融连型「向下流动最后结坨」厚坨 + 重力微坠圆润颗粒与变形气泡
+fn coarse_run(w_uv: vec2f, density: f32, flow_uv: vec2f) -> vec2f {
+    return tile_flow_runs_aniso(w_uv + vec2f(0.11, 0.27), 9, 5, 1,
+        clamp(density * 0.88 + 0.16, 0.0, 1.0),
+        0.88, 0.42, 0.66, 1.30, 1.95, 1.95, flow_uv, 1103, true);
+}
+
 struct PaintRelief {
     height: f32,
+    pore_level: f32,
+    pore_decay_length: f32,
+    crust_height: f32,
     lump_crown: f32,
     crevice: f32,
     bead_bubble: f32,
     bubble_pin: f32,
 };
 
-fn eval_flowed_paint_relief(uv: vec2<f32>) -> PaintRelief {
-    let density = eval_clump_density(uv);
-    let flow_uv = paint_flow_dir(uv);
-    let warp = paint_flow_warp(uv);
-    let w_uv = uv + warp;
+struct MainPaintRuns {
+    a: vec2f,
+    b: vec2f,
+    crust_height: f32,
+    pore_level: f32,
+};
 
-    // 连续向下流挂黏稠漆帷幕底（形成大面积连贯流动与波状垂坠基底）
-    let curd = eval_flowed_curd_sheet(w_uv, density);
-
-    // 层 0：粗厚下坠流挂浪坨（大半径高重叠，与帷幕底融为一体）
-    let c_coarse = tile_flow_runs_aniso(
-        w_uv + vec2<f32>(0.11, 0.27),
-        9, 5, 1,
-        clamp(density * 0.88 + 0.16, 0.0, 1.0),
-        0.88, 0.42, 0.66, 1.30, 1.95, 1.95,
-        flow_uv, 1103
-    );
-
-    // 层 1A：主层融连流动结坨（上方平缓流入、下方圆润厚结，立体层次分明不发平）
+fn eval_main_paint_runs(w_uv: vec2f, density: f32, flow_uv: vec2f) -> MainPaintRuns {
     let c_main_a = tile_flow_runs_aniso(
         w_uv + vec2<f32>(0.37, 0.61),
         16, 9, -2,
         density,
         0.94, 0.40, 0.64, 1.35, 2.15, 2.25,
-        flow_uv, 2029
+        flow_uv, 2029, false
     );
 
-    // 层 1B：错位交叠次主结坨群（稍偏圆胖的底部淤积坨块，丰富高低起伏与聚簇节奏）
     let c_main_b = tile_flow_runs_aniso(
         w_uv + vec2<f32>(0.73, 0.19),
         23, 14, 3,
         clamp(density * 0.94 + 0.08, 0.0, 1.0),
         0.90, 0.38, 0.58, 1.22, 1.85, 2.05,
-        flow_uv, 3109
+        flow_uv, 3109, false
     );
 
-    // 顺流微拉长的干结漆皮次级起伏
     let curd_detail_1 = smooth_billow_aniso(w_uv + vec2<f32>(0.41, 0.82), 35, 21, -2, 0.13, 4217);
     let curd_detail_2 = smooth_billow_aniso(w_uv + vec2<f32>(0.83, 0.29), 47, 29, 3, 0.15, 4339);
     let lump_crust = (curd_detail_1 * 0.60 + curd_detail_2 * 0.40 - 0.5) * 0.056 * DRY_CRUST_AMP;
+    let overlap = c_main_a.x * c_main_b.x * smoothstep(0.32, 0.58, density);
+    let edge_variation = 1.0 + 0.85 * (curd_detail_1 - curd_detail_2);
+    return MainPaintRuns(c_main_a, c_main_b, lump_crust, overlap * edge_variation - PORE_THRESHOLD);
+}
 
-    // 融连型细小次级流挂小坨
+fn eval_pore_level(uv: vec2f) -> f32 {
+    return eval_main_paint_runs(uv + paint_flow_warp(uv), eval_clump_density(uv), paint_flow_dir(uv)).pore_level;
+}
+
+fn eval_flowed_paint_relief(uv: vec2f) -> PaintRelief {
+    let density = eval_clump_density(uv);
+    let flow_uv = paint_flow_dir(uv);
+    let warp = paint_flow_warp(uv);
+    let w_uv = uv + warp;
+    let curd = eval_flowed_curd_sheet(w_uv, density);
+    let runs = eval_main_paint_runs(w_uv, density, flow_uv);
+    let c_main_a = runs.a;
+    let c_main_b = runs.b;
+    let lump_crust = runs.crust_height;
+
+    // Translate the whole periodic field so deposition and removal integrate equally.
+    let c_coarse = coarse_run(w_uv, density, flow_uv);
+    let source_uv = uv + vec2f(0.0, 0.048);
+    let c_source = coarse_run(source_uv + paint_flow_warp(source_uv),
+        eval_clump_density(source_uv), paint_flow_dir(source_uv));
+    let coarse_transfer = dot(c_coarse - c_source, vec2f(0.102, 0.01512));
+
     let c_speck = tile_flow_runs_aniso(
         w_uv + vec2<f32>(0.53, 0.83),
         36, 22, -3,
         clamp(density * 0.84 + 0.16, 0.0, 1.0),
         0.84, 0.34, 0.52, 1.18, 1.72, 1.45,
-        flow_uv, 4513
+        flow_uv, 4513, false
     );
 
-    // 保留底部结坨的饱满动态余量（不让 curd.y 过度压扁 primary_h 的起伏，同时保持连续流挂融接）
-    let primary_raw = c_main_a.x * 0.84 + c_main_b.x * 0.62 + curd.y * 0.30 + c_speck.x * 0.28;
+    let primary_raw = c_main_a.x * 0.84 + c_main_b.x * 0.62 + curd.coverage * 0.30 + c_speck.x * 0.28;
     let primary_h = 1.0 - exp(-1.58 * primary_raw);
-    let pool_lump = clamp(c_main_a.y * 0.60 + c_main_b.y * 0.46 + c_coarse.y * 0.36, 0.0, 1.0);
+    let fine_pool = c_main_a.y * 0.60 + c_main_b.y * 0.46;
+    let pool_lump = clamp(fine_pool + c_coarse.y * 0.36, 0.0, 1.0);
 
-    // 层 2（偶发重力微坠工艺微凸）：骑跨在流挂坨块之上的稀疏垂坠颗粒与流动变形气泡
-    // 随漆膜流场深度扭曲（warp * 0.85），与周围流挂漆皮浑然一体，绝非圆规正圆或硬边水珠
     let bb_uv = uv + warp * 0.85;
     let bb_md = tile_beads_and_bubbles_flow(bb_uv + vec2<f32>(0.19, 0.47), 27, 19, 2, 0.086, 0.24, 0.36, 0.068, flow_uv, 7109);
     let bb_sm = tile_beads_and_bubbles_flow(bb_uv + vec2<f32>(0.67, 0.23), 41, 29, -3, 0.076, 0.21, 0.32, 0.042, flow_uv, 7433);
@@ -574,22 +484,20 @@ fn eval_flowed_paint_relief(uv: vec2<f32>) -> PaintRelief {
     let bead_bubble = clamp(max(bb_md.y, bb_sm.y) * BEAD_BUBBLE_AMP, 0.0, 1.0);
     let bubble_pin = clamp(max(bb_md.z, bb_sm.z) * BEAD_BUBBLE_AMP, 0.0, 1.0);
 
-    let total_h = curd.x
-                + (c_coarse.x * 0.102 + primary_h * 0.245 + pool_lump * 0.042) * LUMP_RELIEF_AMP
-                + lump_crust * (0.52 + 0.48 * primary_h)
-                + bb_h;
+    let buildup = (primary_h * 0.245 + clamp(fine_pool, 0.0, 1.0) * 0.042) * LUMP_RELIEF_AMP
+                + lump_crust * (0.52 + 0.48 * primary_h) + bb_h;
+    let total_h = curd.height + coarse_transfer * LUMP_RELIEF_AMP + buildup;
 
     let lump_crown = clamp(primary_h * 0.58 + pool_lump * 0.28 + c_coarse.x * 0.14 + bead_bubble * 0.26, 0.0, 1.0);
 
-    // 真实物理夹缝遮挡：仅在密集流挂坨块与下垂厚唇之间的窄缝低谷处自然压暗
-    let valley_shape = 1.0 - smoothstep(0.18, 0.70, primary_h * 0.72 + curd.y * 0.34);
-    let surrounded = smoothstep(0.30, 0.80, density * 0.50 + c_coarse.x * 0.40 + pool_lump * 0.30 + curd.y * 0.22);
+    let valley_shape = 1.0 - smoothstep(0.18, 0.70, primary_h * 0.72 + curd.coverage * 0.34);
+    let surrounded = smoothstep(0.30, 0.80, density * 0.50 + c_coarse.x * 0.40 + pool_lump * 0.30 + curd.coverage * 0.22);
     let crevice = clamp(valley_shape * surrounded * (1.0 - bead_bubble * 0.75), 0.0, 1.0);
 
-    return PaintRelief(total_h, lump_crown, crevice, bead_bubble, bubble_pin);
+    let pore_decay_length = mix(PORE_DECAY_LENGTHS.x, PORE_DECAY_LENGTHS.y, smoothstep(0.25, 0.75, curd.swell_noise));
+    return PaintRelief(total_h, runs.pore_level, pore_decay_length, lump_crust, lump_crown, crevice, bead_bubble, bubble_pin);
 }
 
-// 5) 廉价防锈漆干哑微糙漆皮微肌理
 fn eval_dry_paint_skin(uv: vec2<f32>) -> vec2<f32> {
     let s1 = tile_noise_rot(uv + vec2<f32>(0.31, 0.73), 67, 33, 6007) - 0.5;
     let s2 = tile_noise_rot(uv + vec2<f32>(0.77, 0.14), 113, 127, 6121) - 0.5;
@@ -600,10 +508,66 @@ fn eval_dry_paint_skin(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(skin_h, micro_skin);
 }
 
-fn baked_surface_height(uv: vec2<f32>) -> f32 {
-    let rl = eval_flowed_paint_relief(uv);
-    let sk = eval_dry_paint_skin(uv);
-    return 0.20 + rl.height + sk.x;
+fn pore_rough_zones(distance: f32) -> f32 {
+    let rim = 1.0 - smoothstep(0.00025, 0.00135, abs(distance));
+    let center = smoothstep(0.00120, 0.00280, distance);
+    return rim + center * (1.0 - rim);
+}
+
+struct PoreSurface {
+    height: f32,
+    rough_zone: f32,
+};
+
+fn eval_pore_surface(rl: PaintRelief, skin_height: f32, distance: f32) -> PoreSurface {
+    let floor_height = 0.29 + (rl.height - 0.24) * 0.28
+                     + rl.crust_height * 0.85 + skin_height * 0.80;
+    let rough_zone = pore_rough_zones(distance);
+    let grain = skin_height * 0.65 * rough_zone;
+    if (distance >= 0.0) { return PoreSurface(floor_height + grain, rough_zone); }
+
+    let outward_distance = -distance;
+    let falloff = 1.0 + outward_distance / rl.pore_decay_length;
+    let quadratic = 1.0 / (falloff * falloff);
+    let film_height = 0.20 + rl.height + skin_height;
+    let shallow = 1.0 - smoothstep(0.025, 0.065, abs(film_height - floor_height));
+    // Match height and slope at the floor and at the inverse-square tail.
+    let collar_width = mix(PORE_BLEND_WIDTHS.x, PORE_BLEND_WIDTHS.y, shallow);
+    let recess_weight = mix(1.0, quadratic, smoothstep(0.0, collar_width, outward_distance));
+    return PoreSurface(mix(film_height, floor_height, recess_weight) + grain, rough_zone);
+}
+
+fn pore_sample_height(rl: PaintRelief, uv: vec2f, gradient_scale: f32) -> f32 {
+    return eval_pore_surface(rl, eval_dry_paint_skin(uv).x, rl.pore_level / gradient_scale).height;
+}
+
+fn limit_slope(slope: vec2f) -> vec2f {
+    let limit = 0.96 / NORMAL_PACK_SCALE;
+    return limit * slope / sqrt(limit * limit + slope * slope);
+}
+
+fn pore_gradient_scale(gradient: vec2f) -> f32 {
+    return sqrt(dot(gradient, gradient) + 9.0);
+}
+
+fn pore_neighbor_scales(uv: vec2f, eps: f32, level: f32, axial: vec4f, gradient: vec2f, center_scale: f32) -> vec4f {
+    let near_pore = 1.0 - smoothstep(0.010, 0.020, abs(level) / center_scale);
+    if (near_pore <= 0.0) { return vec4f(center_scale); }
+
+    // Use a 3x3 stencil for the gradient at each axial sample. Corners only need the pore field.
+    let pp = eval_pore_level(uv + vec2f(eps, eps));
+    let pm = eval_pore_level(uv + vec2f(eps, -eps));
+    let mp = eval_pore_level(uv + vec2f(-eps, eps));
+    let mm = eval_pore_level(uv - vec2f(eps, eps));
+    let inv_span = 0.5 / eps;
+    let axial_change = (axial.xz + axial.yw - 2.0 * level) / eps;
+    let scales = vec4f(
+        pore_gradient_scale(vec2f(gradient.x + axial_change.x, (pp - pm) * inv_span)),
+        pore_gradient_scale(vec2f(gradient.x - axial_change.x, (mp - mm) * inv_span)),
+        pore_gradient_scale(vec2f((pp - mp) * inv_span, gradient.y + axial_change.y)),
+        pore_gradient_scale(vec2f((pm - mm) * inv_span, gradient.y - axial_change.y))
+    );
+    return mix(vec4f(center_scale), scales, near_pore);
 }
 
 // #include "core/bake.wgsl"
@@ -612,21 +576,27 @@ fn baked_surface_height(uv: vec2<f32>) -> f32 {
 fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let rl = eval_flowed_paint_relief(uv);
     let sk = eval_dry_paint_skin(uv);
-    let h = 0.20 + rl.height + sk.x;
 
-    // 中心差分求全频立体法线（eps ≈ 1.0 texel @ 2048）
-    // WebGPU 渲染目标中 NDC +1 对应 tex_v = 0，即 tex_v = 1.0 - in.uv.y，
-    // 故 -∂H/∂tex_v = +∂H/∂in.uv.y，确保所有凸起漆坨、圆粒与气泡严格呈真实 3D 凸起极性。
+    // Render-target V is flipped relative to bake UV.y.
     let eps = 0.00050;
-    let hx = baked_surface_height(uv + vec2<f32>(eps, 0.0)) - baked_surface_height(uv - vec2<f32>(eps, 0.0));
-    let hy = baked_surface_height(uv + vec2<f32>(0.0, eps)) - baked_surface_height(uv - vec2<f32>(0.0, eps));
+    let xp = uv + vec2f(eps, 0.0);
+    let xm = uv - vec2f(eps, 0.0);
+    let yp = uv + vec2f(0.0, eps);
+    let ym = uv - vec2f(0.0, eps);
+    let rxp = eval_flowed_paint_relief(xp);
+    let rxm = eval_flowed_paint_relief(xm);
+    let ryp = eval_flowed_paint_relief(yp);
+    let rym = eval_flowed_paint_relief(ym);
+    let axial = vec4f(rxp.pore_level, rxm.pore_level, ryp.pore_level, rym.pore_level);
+    let gradient = (axial.xz - axial.yw) / (2.0 * eps);
+    let level_gradient = pore_gradient_scale(gradient);
+    let neighbor_scales = pore_neighbor_scales(uv, eps, rl.pore_level, axial, gradient, level_gradient);
+    let pore_distance = rl.pore_level / level_gradient;
+    let pore = eval_pore_surface(rl, sk.x, pore_distance);
+    let hx = pore_sample_height(rxp, xp, neighbor_scales.x) - pore_sample_height(rxm, xm, neighbor_scales.y);
+    let hy = pore_sample_height(ryp, yp, neighbor_scales.z) - pore_sample_height(rym, ym, neighbor_scales.w);
     let normal_scale = 0.0275;
-    let raw_nx = -hx / (2.0 * eps) * normal_scale;
-    let raw_ny =  hy / (2.0 * eps) * normal_scale;
-
-    let max_slope = 0.96 / NORMAL_PACK_SCALE;
-    let nx = max_slope * raw_nx / sqrt(max_slope * max_slope + raw_nx * raw_nx);
-    let ny = max_slope * raw_ny / sqrt(max_slope * max_slope + raw_ny * raw_ny);
+    let slope = limit_slope(vec2f(-hx, hy) / (2.0 * eps) * normal_scale);
 
     let lump_crown = rl.lump_crown;
     let crevice = rl.crevice;
@@ -634,20 +604,16 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let bubble_pin = rl.bubble_pin;
     let micro_skin = sk.y;
 
-    // 实拍冷调银灰廉价防锈漆基色（纯非金属均匀颜料，仅轻微厚薄色差、微糙漆皮扰动与微破气泡针眼暗心）
     let mottle_lo = tile_noise_rot(uv + vec2<f32>(0.29, 0.61), 7, 5, 7001) - 0.5;
     let skin_col = (micro_skin - 0.5) * 0.070 * DRY_CRUST_AMP;
 
     var col_lin = srgb_to_linear(BASE_PAINT_SRGB);
     col_lin *= 1.0 + mottle_lo * 0.08 + skin_col;
 
-    // 密集漆坨夹缝与极偶发微塌气泡凹心处的克制物理微遮挡（避免浅银灰在掠射顶边显灰暗色斑）
     let ao = clamp(1.0 - crevice * 0.34 * CREVICE_AO_STRENGTH - bubble_pin * 0.18, 0.68, 1.0);
     col_lin *= ao;
 
-    // 廉价银灰防锈漆干哑～微蛋壳粗糙度（0.48 ~ 0.82，彻底无金属与湿漆光泽）
-    // 气泡与小圆漆粒表皮因张力略微绷紧匀净，微降约 0.04 粗糙度但仍保持纯哑光漆感
-    let slope_len = length(vec2<f32>(nx, ny));
+    let slope_len = length(slope);
     let rough = clamp(
         BASE_ROUGHNESS
         - lump_crown * 0.026
@@ -656,7 +622,8 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
         + bubble_pin * 0.16
         + (micro_skin - 0.5) * 0.105 * DRY_CRUST_AMP
         + mottle_lo * 0.040
-        + slope_len * 0.026,
+        + slope_len * 0.026
+        + pore.rough_zone * (0.08 + 0.05 * micro_skin),
         0.48,
         0.82
     );
@@ -666,19 +633,16 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     var out: BakeOutput;
     out.albedo_rough = vec4<f32>(albedo_srgb_packed, rough);
     out.normal_height = vec4<f32>(
-        clamp(nx * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        clamp(ny * NORMAL_PACK_SCALE, -1.0, 1.0) * 0.5 + 0.5,
-        1.0,
-        clamp(h, 0.0, 1.0)
+        clamp(slope * NORMAL_PACK_SCALE, vec2f(-1.0), vec2f(1.0)) * 0.5 + 0.5,
+        // Spare channel: pore coverage for specular attenuation.
+        smoothstep(-0.0018, 0.0, pore_distance),
+        clamp(pore.height, 0.0, 1.0)
     );
-    // aniso_data 通道定义：R=crevice, G=bead_bubble, B=bubble_pin, A=ao
+    // Mask RGBA: crevice, bead/blister coverage, pinhole, AO.
     out.aniso_data = vec4<f32>(crevice, bead_bubble, bubble_pin, ao);
     return out;
 }
 
-// ==========================================
-// 2. 三平面无极点采样 + 3D 非周期涂布不均、零星圆粒/气泡凸起与浮尘老化
-// ==========================================
 
 struct SampledPaint {
     albedo: vec3<f32>,
@@ -688,6 +652,7 @@ struct SampledPaint {
     bead_bubble: f32,
     bubble_pin: f32,
     ao: f32,
+    pore_coverage: f32,
 };
 
 fn sample_paint_3d(p: vec3<f32>, nrot: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> SampledPaint {
@@ -734,82 +699,75 @@ fn sample_paint_3d(p: vec3<f32>, nrot: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>
     let dn_obj = dn_x * w.x + dn_y * w.y + dn_z * w.z;
 
     let albedo_lin = srgb_to_linear(clamp(ar.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    return SampledPaint(albedo_lin, ar.a, dn_obj, mk.r, mk.g, mk.b, mk.a);
+    let pore_coverage = dot(vec3f(nh_x.z, nh_y.z, nh_z.z), w);
+    return SampledPaint(albedo_lin, ar.a, dn_obj, mk.r, mk.g, mk.b, mk.a, pore_coverage);
 }
 
-// 整数位混合 3D 晶格哈希与 C2 五次平滑值噪声（规避原生 wgpu FMA fract 跳变，安全用于有限差分法线）
-fn hash31_int(ip: vec3<i32>) -> f32 {
-    var h = (bitcast<u32>(ip.x) * 374761393u)
-          ^ (bitcast<u32>(ip.y) * 668265263u)
-          ^ (bitcast<u32>(ip.z) * 2147483647u);
-    h = (h ^ (h >> 13u)) * 1274126177u;
-    h = h ^ (h >> 16u);
-    return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
-}
-
-fn hash33_int(ip: vec3<i32>) -> vec3<f32> {
-    return vec3<f32>(
-        hash31_int(ip + vec3<i32>(17, 53, 97)),
-        hash31_int(ip + vec3<i32>(131, 19, 43)),
-        hash31_int(ip + vec3<i32>(71, 163, 29)),
-    );
-}
-
-fn smooth_noise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let ii = vec3<i32>(i);
-    let n000 = hash31_int(ii + vec3<i32>(0, 0, 0));
-    let n100 = hash31_int(ii + vec3<i32>(1, 0, 0));
-    let n010 = hash31_int(ii + vec3<i32>(0, 1, 0));
-    let n110 = hash31_int(ii + vec3<i32>(1, 1, 0));
-    let n001 = hash31_int(ii + vec3<i32>(0, 0, 1));
-    let n101 = hash31_int(ii + vec3<i32>(1, 0, 1));
-    let n011 = hash31_int(ii + vec3<i32>(0, 1, 1));
-    let n111 = hash31_int(ii + vec3<i32>(1, 1, 1));
-    let nx00 = mix(n000, n100, w.x);
-    let nx10 = mix(n010, n110, w.x);
-    let nx01 = mix(n001, n101, w.x);
-    let nx11 = mix(n011, n111, w.x);
-    return mix(mix(nx00, nx10, w.y), mix(nx01, nx11, w.y), w.z);
-}
-
-fn smooth_fbm3(p: vec3<f32>) -> f32 {
-    var sum: f32 = 0.0;
-    var amp: f32 = 0.5;
-    var pos = p;
-    for (var i: i32 = 0; i < 4; i++) {
-        sum += amp * smooth_noise3(pos);
-        pos = pos * 2.03 + vec3<f32>(17.1, 31.7, 9.3);
-        amp *= 0.5;
-    }
-    return sum;
-}
-
-// 3D 非周期厚涂漆层垂坠流挂缓浪与底部堆积起伏（C2 连续，带向下流挂重唇不对称）
-fn eval_macro_coat_height(nrot: vec3<f32>) -> f32 {
-    let w = vec3<f32>(
-        smooth_noise3(nrot * 2.3 + vec3<f32>(2.1, 7.3, 4.9)) - 0.5,
-        smooth_noise3(nrot * 2.3 + vec3<f32>(11.4, 3.2, 8.7)) - 0.5,
-        smooth_noise3(nrot * 2.3 + vec3<f32>(6.3, 13.8, 1.9)) - 0.5,
-    ) * 0.36;
-    let broad = smooth_fbm3(vec3<f32>(nrot.x * 2.8, nrot.y * 2.0, nrot.z * 2.8) + w + vec3<f32>(4.2, 9.1, 6.7)) - 0.47;
-    let p_sag = vec3<f32>(nrot.x * 5.8, nrot.y * 2.6, nrot.z * 5.8) + w * 1.25 + vec3<f32>(18.3, 5.4, 12.1);
-    let sag = smooth_fbm3(p_sag) - 0.47;
-    let sag_up = smooth_fbm3(p_sag + vec3<f32>(0.0, 0.22, 0.0)) - 0.47;
-    let d_sag = sag_up - sag;
-    let sag_lip = 0.5 * (d_sag + sqrt(d_sag * d_sag + 0.012)) * 0.75;
-    return broad * 0.50 + sag * 0.38 + sag_lip * 0.22;
-}
-
-// 3D 非周期稀疏工艺缺陷：受表面重力牵引的垂坠漆粒与拉伸变形气泡（绝非完美圆形）
-// 严格 C1 紧支集截断半径 r_max = 1.14 + 精确解析切向梯度 + 像素足迹抗锯齿
 struct Defect3DResult {
     grad_obj: vec3<f32>,
     bump_mask: f32,
     pin_mask: f32,
 };
+
+struct DefectProfile {
+    height: f32,
+    slope: vec2f,
+    pin: f32,
+};
+
+fn defect_bell(uv: vec2f, normal_offset: f32) -> f32 {
+    return exp(-(dot(uv, uv) + normal_offset * normal_offset));
+}
+
+// Convert the bell's slope back to the local paint coordinates, including the bend.
+fn defect_bell_slope(
+    bell: f32, uv: vec2f, radii: vec2f, along_rate: f32, bend_rate: f32
+) -> vec2f {
+    let distance_slope = 2.0 * uv / radii;
+    return -bell * vec2f(distance_slope.x * along_rate + distance_slope.y * bend_rate, distance_slope.y);
+}
+
+fn defect_profile(
+    local_pos: vec3f, radius: f32, kind: f32, flow_seed: f32,
+    shape_seed: f32, cell_seed: f32, flow_strength: f32
+) -> DefectProfile {
+    let blister = kind >= 0.48;
+    let stretch = select(mix(1.28, 1.64, flow_seed), mix(1.20, 1.50, flow_seed), blister);
+    let body_radii = max(radius * vec2f(
+        mix(1.0, stretch, flow_strength), mix(0.86, 1.05, fract(cell_seed * 83.7))
+    ), vec2f(0.03));
+    let normal_offset = local_pos.z / max(radius, 0.03);
+
+    let along = local_pos.x / body_radii.x;
+    let sag = select(mix(0.32, 0.45, shape_seed), mix(0.24, 0.36, shape_seed), blister) * flow_strength;
+    let sag_falloff = 1.0 / (1.0 + along * along);
+    let lean = (fract(flow_seed * 17.3) - 0.5) * 0.30 * flow_strength;
+    let curve = (fract(cell_seed * 131.7) - 0.5) * 0.18 * flow_strength;
+    let across = local_pos.y - lean * local_pos.x - curve * along * local_pos.x;
+
+    let body_uv = vec2f(along - sag * sag_falloff, across / body_radii.y);
+    let wake_radii = max(body_radii * vec2f(0.84, 0.76), vec2f(0.03));
+    let wake_uv = vec2f(local_pos.x + body_radii.x * 0.56, across) / wake_radii;
+    let body = defect_bell(body_uv, normal_offset);
+    let wake = defect_bell(wake_uv, normal_offset);
+    if (body < 0.002 && wake < 0.004) { return DefectProfile(0.0, vec2f(0.0), 0.0); }
+
+    let sag_rate = 1.0 + 2.0 * sag * along * sag_falloff * sag_falloff;
+    let bend_rate = -lean - 2.0 * curve * along;
+    let wake_strength = select(0.32, 0.22, blister) * flow_strength;
+    var height = select(body, 1.14 * body - 0.14 * (body * body), blister) + wake_strength * wake;
+    var slope = select(1.0, 1.14 - 0.28 * body, blister) * defect_bell_slope(body, body_uv, body_radii, sag_rate, bend_rate)
+              + wake_strength * defect_bell_slope(wake, wake_uv, wake_radii, 1.0, bend_rate);
+    var pin = 0.0;
+    if (kind > 0.92) {
+        let pin_radii = max(vec2f(radius * 0.46 * mix(1.0, 1.24, flow_strength), radius * 0.42), vec2f(0.02));
+        let pin_uv = vec2f(local_pos.x + radius * 0.16 * flow_strength, across) / pin_radii;
+        pin = mix(0.22, 0.36, shape_seed) * defect_bell(pin_uv, local_pos.z / max(radius * 0.46, 0.02));
+        height -= pin;
+        slope -= defect_bell_slope(pin, pin_uv, pin_radii, 1.0, bend_rate);
+    }
+    return DefectProfile(height, slope, pin);
+}
 
 fn eval_paint_defects_3d(
     ng: vec3<f32>,
@@ -825,7 +783,6 @@ fn eval_paint_defects_3d(
         return Defect3DResult(vec3<f32>(0.0), 0.0, 0.0);
     }
 
-    // 物体空间重力 (-Y) 投影到局部球面切平面：竖直侧面重力剪切最强，近顶面仍保留轻度刷涂流动感
     let g_tan_raw = vec3<f32>(0.0, -1.0, 0.0) - ng * (-ng.y);
     let g_tan_len = length(g_tan_raw);
     let grav_slope = clamp(g_tan_len, 0.0, 1.0);
@@ -851,12 +808,13 @@ fn eval_paint_defects_3d(
             for (var x: i32 = -1; x <= 1; x++) {
                 let off_i = vec3<i32>(x, y, z);
                 let cell = ii + off_i;
-                let rnd = hash31_int(cell + seed);
+                let key = vec3f(cell + seed);
+                let rnd = dh_hash31(key);
                 if (rnd > prob) { continue; }
 
-                let h3 = hash33_int(cell + seed);
-                let kind = hash31_int(cell + seed + vec3<i32>(149, 73, 223));
-                let r_flow = hash31_int(cell + seed + vec3<i32>(251, 131, 67));
+                let h3 = dh_hash33(key);
+                let kind = dh_hash31(key + vec3f(149.0, 73.0, 223.0));
+                let r_flow = dh_hash31(key + vec3f(251.0, 131.0, 67.0));
                 let center = vec3<f32>(f32(x), f32(y), f32(z)) + 0.22 + h3 * 0.56;
                 let rel = f - center;
                 let u_cut = dot(rel, rel) * inv_rmax2;
@@ -864,7 +822,6 @@ fn eval_paint_defects_3d(
                 let one_m_u = 1.0 - u_cut;
                 let win = one_m_u * one_m_u;
 
-                // 三类稀疏 3D 重力流坠工艺特征：流坠漆粒(0..0.48)、重力变形气泡(0.48..0.92)、微塌气泡(0.92..1.0)
                 let rad_raw = select(
                     mix(0.120, 0.205, h3.y),
                     mix(0.140, 0.220, h3.y),
@@ -875,7 +832,6 @@ fn eval_paint_defects_3d(
                 let gain = ratio * ratio * aa_fade;
                 if (gain < 0.004) { continue; }
 
-                // 每颗缺陷沿重力下坡方向微摆（±12°），采用圆润毛细垂坠映射 + 有机弧弯 + 漆膜拖拽柔尾
                 let ang_j = (h3.z - 0.5) * 0.42;
                 let cj = cos(ang_j);
                 let sj = sin(ang_j);
@@ -886,91 +842,15 @@ fn eval_paint_defects_3d(
                 let t = dot(rel, perp_d);
                 let n = dot(rel, ng);
 
-                let elong_base = select(
-                    mix(1.28, 1.64, r_flow),
-                    mix(1.20, 1.50, r_flow),
-                    kind >= 0.48
-                );
-                let elong = mix(1.0, elong_base, s_flow);
-                let k_sag = select(
-                    mix(0.32, 0.45, h3.x),
-                    mix(0.24, 0.36, h3.x),
-                    kind >= 0.48
-                ) * s_flow;
-                let bend = (fract(r_flow * 17.3) - 0.5) * 0.30 * s_flow;
-                let curve = (fract(rnd * 131.7) - 0.5) * 0.18 * s_flow;
-
-                let rad_s = max(rad * elong, 0.03);
-                let rad_t = max(rad * mix(0.86, 1.05, fract(rnd * 83.7)), 0.03);
-                let u_s = s / rad_s;
-                let inv_1u2 = 1.0 / (1.0 + u_s * u_s);
-                let g_s = u_s - k_sag * inv_1u2;
-                let dg_dus = 1.0 + 2.0 * k_sag * u_s * inv_1u2 * inv_1u2;
-
-                // 有机二次弯曲 t_b = t - bend*s - curve*(s^2/rad_s)，打破对称椭圆感
-                let t_b = t - bend * s - curve * u_s * s;
-                let dtb_ds = -bend - 2.0 * curve * u_s;
-                let u_t = t_b / rad_t;
-                let u_n = n / max(rad, 0.03);
-                let q = g_s * g_s + u_t * u_t + u_n * u_n;
-
-                // 上方柔和漆膜拖拽尾裙（与主体共用精确解析梯度，让 3D 气泡与颗粒自然融进流动漆面）
-                let r_ws = max(rad_s * 0.84, 0.03);
-                let r_wt = max(rad_t * 0.76, 0.03);
-                let u_ws = (s + rad_s * 0.56) / r_ws;
-                let u_wt = t_b / r_wt;
-                let q_w = u_ws * u_ws + u_wt * u_wt + u_n * u_n;
-
-                let g1 = exp(-q);
-                let gw = exp(-q_w);
-                if (g1 < 0.002 && gw < 0.004) { continue; }
-
-                // 精确解析切向梯度 ∇_tan q 与 ∇_tan q_w
-                let dq_ds = 2.0 * g_s * (dg_dus / rad_s) + 2.0 * u_t * (dtb_ds / rad_t);
-                let dq_dt = 2.0 * u_t / rad_t;
-                let grad_q_tan = dq_ds * axis_d + dq_dt * perp_d;
-
-                let dqw_ds = 2.0 * u_ws / r_ws + 2.0 * u_wt * (dtb_ds / r_wt);
-                let dqw_dt = 2.0 * u_wt / r_wt;
-                let grad_qw_tan = dqw_ds * axis_d + dqw_dt * perp_d;
-
+                let profile = defect_profile(vec3f(s, t, n), rad, kind, r_flow, h3.x, rnd, s_flow);
+                let grad_f = profile.slope.x * axis_d + profile.slope.y * perp_d;
                 let amp_mask = mix(0.62, 1.05, fract(rnd * 59.1)) * gain;
                 let amp_h = amp_mask * rad;
-
-                let wake_k = select(0.32, 0.22, kind >= 0.48) * s_flow;
-                var f_prof: f32 = g1 + wake_k * gw;
-                var grad_f: vec3<f32> = (-g1) * grad_q_tan + wake_k * (-gw) * grad_qw_tan;
-
-                if (kind >= 0.48) {
-                    // 重力变形气泡鼓包：柔裙漆膜包裹穹顶 (1.14*g1 - 0.14*g1^2)，消除玻璃珠硬圈边
-                    let g1_sq = g1 * g1;
-                    f_prof = 1.14 * g1 - 0.14 * g1_sq + wake_k * gw;
-                    let df_dg1 = 1.14 - 0.28 * g1;
-                    grad_f = df_dg1 * (-g1) * grad_q_tan + wake_k * (-gw) * grad_qw_tan;
-
-                    if (kind > 0.92) {
-                        // 极偶发微塌小气泡：上壁拉薄处微偏上方的克制浅凹心
-                        let s_d = s + rad * 0.16 * s_flow;
-                        let r_ps = rad * 0.46 * mix(1.0, 1.24, s_flow);
-                        let r_pt = rad * 0.42;
-                        let ups = s_d / max(r_ps, 0.02);
-                        let upt = t_b / max(r_pt, 0.02);
-                        let upn = n / max(rad * 0.46, 0.02);
-                        let q_pin = ups * ups + upt * upt + upn * upn;
-                        let gp = exp(-q_pin);
-                        let dq_pin_ds = 2.0 * ups / max(r_ps, 0.02) + 2.0 * upt * (dtb_ds / max(r_pt, 0.02));
-                        let dq_pin_dt = 2.0 * upt / max(r_pt, 0.02);
-                        let grad_q_pin = dq_pin_ds * axis_d + dq_pin_dt * perp_d;
-                        let pk = mix(0.22, 0.36, h3.x);
-                        f_prof -= pk * gp;
-                        grad_f -= pk * (-gp) * grad_q_pin;
-                        acc_pin = max(acc_pin, clamp(gp * pk * amp_mask * 0.62, 0.0, 1.0));
-                    }
-                }
+                acc_pin = max(acc_pin, clamp(profile.pin * amp_mask * 0.62, 0.0, 1.0));
 
                 let grad_w = (-4.0 * one_m_u * inv_rmax2) * rel;
-                acc_grad += (-amp_h) * (win * grad_f + f_prof * grad_w);
-                acc_bump = max(acc_bump, clamp(max(f_prof, 0.0) * amp_mask, 0.0, 1.0));
+                acc_grad += (-amp_h) * (win * grad_f + profile.height * grad_w);
+                acc_bump = max(acc_bump, clamp(max(profile.height, 0.0) * amp_mask, 0.0, 1.0));
             }
         }
     }
@@ -997,54 +877,36 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     let gx_obj = vec3<f32>(1.0, 0.0, 0.0) - Ng * Ng.x;
     let gz_obj = vec3<f32>(0.0, 0.0, 1.0) - Ng * Ng.z;
     let tu_obj = normalize(select(gx_obj, gz_obj, abs(Ng.x) > 0.99) + vec3<f32>(1e-6, 0.0, 0.0));
-    let tv_obj = normalize(cross(Ng, tu_obj));
 
-    // ------------------------------------------------------------------
-    // A. 非周期 3D 涂布厚薄与局部密坨/较平流平起伏调制
-    // ------------------------------------------------------------------
-    let thickness_f = smooth_fbm3(P * 1.85 + vec3<f32>(7.3, 14.2, 5.1));
+    let thickness_f = fbm3(P * 1.85 + vec3<f32>(7.3, 14.2, 5.1));
     let relief_mod = mix(0.74, 1.30, smoothstep(0.22, 0.78, thickness_f));
     let relief_gain = mix(1.0, relief_mod, clamp(MACRO_UNEVEN_AMP, 0.0, 1.0));
 
-    let e_m = 0.008;
-    let mh0 = eval_macro_coat_height(P);
-    let mhu = eval_macro_coat_height(P + tu_obj * e_m);
-    let mhv = eval_macro_coat_height(P + tv_obj * e_m);
-    let macro_dn_obj = (tu_obj * ((mh0 - mhu) / e_m) + tv_obj * ((mh0 - mhv) / e_m)) * (0.054 * MACRO_UNEVEN_AMP * view_aa);
-
-    // ------------------------------------------------------------------
-    // B. 非周期 3D 稀疏重力流坠漆粒与变形气泡小凸起（偶发骑跨于流挂坨块之上的粗糙廉价工艺细节）
-    // ------------------------------------------------------------------
     let d3_md = eval_paint_defects_3d(Ng, P, 9.5, 0.068, vec3<i32>(19, 47, 83), px_size);
     let d3_sm = eval_paint_defects_3d(Ng, P + vec3<f32>(0.37, 0.61, 0.19), 18.5, 0.062, vec3<i32>(107, 29, 61), px_size);
     let d3_dn_obj = (d3_md.grad_obj * 0.33 + d3_sm.grad_obj * 0.22) * SPARSE_3D_AMP * view_aa;
     let d3_bump = clamp((d3_md.bump_mask * 0.85 + d3_sm.bump_mask * 0.68) * SPARSE_3D_AMP * view_aa, 0.0, 1.0);
     let d3_pin = clamp((d3_md.pin_mask * 0.70 + d3_sm.pin_mask * 0.50) * SPARSE_3D_AMP * view_aa, 0.0, 1.0);
 
-    // ------------------------------------------------------------------
-    // C. 非周期 3D 轻薄浮尘发哑斑驳与柔和手蹭哑光差
-    // ------------------------------------------------------------------
     let w_warp = vec3<f32>(
-        smooth_fbm3(P * 1.7 + vec3<f32>(3.1, 12.7, 8.4)) - 0.47,
-        smooth_fbm3(P * 1.7 + vec3<f32>(19.2, 4.3, 15.1)) - 0.47,
-        smooth_fbm3(P * 1.7 + vec3<f32>(8.9, 21.4, 2.7)) - 0.47,
+        fbm3(P * 1.7 + vec3<f32>(3.1, 12.7, 8.4)) - 0.47,
+        fbm3(P * 1.7 + vec3<f32>(19.2, 4.3, 15.1)) - 0.47,
+        fbm3(P * 1.7 + vec3<f32>(8.9, 21.4, 2.7)) - 0.47,
     ) * 0.38;
-    let dust_lo = smooth_fbm3(P * 2.2 + w_warp + vec3<f32>(11.5, 6.2, 19.3));
-    let dust_hi = smooth_fbm3(P * 6.8 + w_warp * 1.3 + vec3<f32>(27.1, 9.8, 4.6));
+    let dust_lo = fbm3(P * 2.2 + w_warp + vec3<f32>(11.5, 6.2, 19.3));
+    let dust_hi = fbm3(P * 6.8 + w_warp * 1.3 + vec3<f32>(27.1, 9.8, 4.6));
     let dust_patch = smoothstep(0.46, 0.80, dust_lo * 0.68 + dust_hi * 0.32) * WEAR_DUST_AMP;
     let rub_patch = (1.0 - smoothstep(0.24, 0.50, dust_lo)) * WEAR_DUST_AMP;
 
-    let dn_total_obj = mat.dn_obj * relief_gain + macro_dn_obj + d3_dn_obj;
+    let dn_total_obj = mat.dn_obj * relief_gain + d3_dn_obj;
     let N = normalize(Ng + dn_total_obj);
 
-    // 合成最终纯非金属银灰廉价漆 Albedo / Roughness / 物理夹缝与气泡针眼微遮挡
     let total_crevice = clamp(mat.crevice * relief_gain, 0.0, 1.0);
     let total_pin = clamp(mat.bubble_pin + d3_pin, 0.0, 1.0);
     let total_bb = clamp(mat.bead_bubble + d3_bump, 0.0, 1.0);
 
     var albedo = mat.albedo;
     albedo *= 1.0 - d3_pin * 0.22;
-    // 轻薄楼梯间灰尘略微发哑（贴近支架旧防锈漆落灰感）
     let dust_col = srgb_to_linear(vec3<f32>(0.215, 0.216, 0.215));
     albedo = mix(albedo, dust_col, dust_patch * 0.14 * (0.45 + 0.55 * total_crevice));
 
@@ -1056,12 +918,9 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     rough += (relief_gain - 1.0) * 0.016;
     rough = clamp(rough, 0.47, 0.82);
 
-    // ------------------------------------------------------------------
-    // D. 纯非金属干哑银灰廉价防锈漆物理着色（零金属光泽，靠漫反射立体明暗 + 极克制低 F0 电介质掠射）
-    // ------------------------------------------------------------------
     var surface = material_surface(params, Ng, albedo, rough, N, tu_obj);
     surface.ao = clamp(mat.ao * (1.0 - d3_pin * 0.14), 0.64, 1.0);
     surface.specular_ao = clamp(1.0 - total_crevice * 0.52 * CREVICE_AO_STRENGTH - total_pin * 0.22, 0.50, 1.0);
-    surface.specular_mask = 0.74 + 0.05 * total_bb;
+    surface.specular_mask = (0.74 + 0.05 * total_bb) * mix(1.0, PORE_SPECULAR_RETENTION, mat.pore_coverage);
     return surface;
 }
