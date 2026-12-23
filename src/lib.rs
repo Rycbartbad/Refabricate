@@ -53,6 +53,20 @@ fn surface_key(u: &Uniforms) -> (bool, f32) {
     (u.preview_flags & 1 != 0, u.material_scale.max(0.0001))
 }
 
+fn bake_dimensions(source: &str, limit: u32) -> Result<[u32; 2], String> {
+    let Some(size) = source
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("// @bake-size "))
+    else {
+        return Ok([2048; 2]); // Standalone shaders without core/bake.wgsl.
+    };
+    let dimension = |s: &str| s.parse::<u32>().ok().filter(|n| (1..=limit).contains(n));
+    size.split_once('x')
+        .and_then(|(w, h)| Some([dimension(w)?, dimension(h)?]))
+        .ok_or_else(|| format!("Invalid @bake-size {size} (device limit: {limit})"))
+}
+
 fn bake_count(module: &naga::Module) -> Result<usize, String> {
     let Some(entry) = module
         .entry_points
@@ -93,6 +107,7 @@ impl MaterialPipeline {
     ) -> Result<Self, String> {
         let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
         let count = bake_count(&module)?;
+        let bake_size = bake_dimensions(source, device.limits().max_texture_dimension_2d)?;
         let has_presets = module
             .overrides
             .iter()
@@ -214,13 +229,6 @@ impl MaterialPipeline {
 
         // Keep the previous pipeline's textures intact until the whole bake succeeds.
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let bake_size = if surface_bake.is_some() {
-            // Match GRID and SPAN in terrazzo/_atlas.wgsl: 96 texels per edge.
-            let cell = 2048 + 2 * 96;
-            [3 * cell, 2 * cell]
-        } else {
-            [2048; 2]
-        };
         let textures: Vec<_> = (0..count)
             .map(|_| create_baked_texture_views(device, "Baked Material", bake_size))
             .collect();
@@ -610,6 +618,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{entry:?}: {e:?}"));
                 let mut source = wgsl_include::load_wgsl_with_includes(&entry).unwrap();
                 let stone = entry.starts_with("shaders/materials/terrazzo");
+                let expected = if stone { [6720, 4480] } else { [2048; 2] };
+                assert_eq!(
+                    bake_dimensions(&preview, 8192).unwrap(),
+                    expected,
+                    "{entry:?}"
+                );
                 source.push_str(if stone {
                     include_str!("../examples/terrazzo_mesh.wgsl")
                 } else {
