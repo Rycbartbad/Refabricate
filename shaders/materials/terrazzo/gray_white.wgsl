@@ -1205,7 +1205,8 @@ override SURFACE_SCALE: f32 = 1.0;
 // Three axis columns, two sign rows. Extend the sphere into the gutters;
 // replicate the boundary on flat faces so filtering cannot cross atlas islands.
 const GRID = vec2f(3, 2);
-const SPAN = 0.92;
+// Each 2240-square cell reserves 96 texels on each edge for filtering.
+const SPAN = 2048.0 / 2240.0;
 
 fn bake_atlas(uv: vec2f, cfg: Terrazzo3DConfig) -> BakeOutput {
     let cell = vec2f(uv.x, 1.0 - uv.y) * GRID;
