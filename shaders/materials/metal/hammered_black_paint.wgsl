@@ -216,10 +216,8 @@ fn fbm3(p: vec3<f32>) -> f32 {
     }
     return sum;
 }
-const SPHERE_RADIUS_M = 0.300;
-const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);
 
-// Matte black paint: periodic flow and pores combined with sparse 3D defects at bake time.
+// Matte black paint: flow, pores and sparse defects share the periodic PBR bake.
 const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.150, 0.152, 0.156);
 const BASE_ROUGHNESS: f32        = 0.565;
 const PAINT_REPEAT_M = 0.150;
@@ -796,7 +794,8 @@ struct BakeOutput {
     @location(2) aniso_data: vec4<f32>,
 };
 
-fn bake_paint_tile(uv: vec2f) -> BakeOutput {
+@fragment
+fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     let rl = eval_flowed_paint_relief(uv);
     let sk = eval_dry_paint_skin(uv);
 
@@ -820,6 +819,7 @@ fn bake_paint_tile(uv: vec2f) -> BakeOutput {
     let hy = pore_sample_height(ryp, yp, neighbor_scales.z) - pore_sample_height(rym, ym, neighbor_scales.w);
     let normal_scale = 0.0275;
     let slope = limit_slope(vec2f(-hx, hy) / (2.0 * eps) * normal_scale);
+    let defects = bake_paint_defects(uv);
 
     let lump_crown = rl.lump_crown;
     let crevice = rl.crevice;
@@ -834,7 +834,7 @@ fn bake_paint_tile(uv: vec2f) -> BakeOutput {
     col_lin *= 1.0 + mottle_lo * 0.08 + skin_col;
 
     let ao = clamp(1.0 - crevice * 0.34 * CREVICE_AO_STRENGTH - bubble_pin * 0.18, 0.68, 1.0);
-    col_lin *= ao;
+    col_lin *= ao * (1.0 - defects.pin_mask * 0.22);
 
     let slope_len = length(slope);
     let rough = clamp(
@@ -846,7 +846,8 @@ fn bake_paint_tile(uv: vec2f) -> BakeOutput {
         + (micro_skin - 0.5) * 0.105 * DRY_CRUST_AMP
         + mottle_lo * 0.040
         + slope_len * 0.026
-        + pore.rough_zone * (0.08 + 0.05 * micro_skin),
+        + pore.rough_zone * (0.08 + 0.05 * micro_skin)
+        - defects.bump_mask * 0.025 + defects.pin_mask * 0.12,
         0.48,
         0.82
     );
@@ -856,13 +857,14 @@ fn bake_paint_tile(uv: vec2f) -> BakeOutput {
     var out: BakeOutput;
     out.albedo_rough = vec4<f32>(albedo_srgb_packed, rough);
     out.normal_height = vec4<f32>(
-        clamp(slope * NORMAL_PACK_SCALE, vec2f(-1.0), vec2f(1.0)) * 0.5 + 0.5,
+        clamp((slope + defects.grad_obj.xy) * NORMAL_PACK_SCALE, vec2f(-1.0), vec2f(1.0)) * 0.5 + 0.5,
         // Spare channel: pore coverage for specular attenuation.
         smoothstep(-0.0018, 0.0, pore_distance),
         clamp(pore.height, 0.0, 1.0)
     );
     // Mask RGBA: crevice, bead/blister coverage, pinhole, AO.
-    out.aniso_data = vec4<f32>(crevice, bead_bubble, bubble_pin, ao);
+    out.aniso_data = vec4f(crevice, min(bead_bubble + defects.bump_mask, 1.0),
+        min(bubble_pin + defects.pin_mask, 1.0), max(ao * (1.0 - defects.pin_mask * 0.14), 0.64));
     return out;
 }
 
@@ -878,24 +880,35 @@ struct SampledPaint {
     pore_coverage: f32,
 };
 
-fn project_paint_tile(uv: vec2f, weight: f32) -> BakeOutput {
-    if (weight == 0.0) { return BakeOutput(vec4f(0), vec4f(0), vec4f(0)); }
-    return bake_paint_tile(fract(vec2f(uv.x, -uv.y)));
-}
+fn sample_paint_3d(p: vec3<f32>, nrot: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> SampledPaint {
+    let w_raw = pow(abs(nrot), vec3<f32>(12.0));
+    let w = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 0.0001);
 
-fn bake_paint_3d(p: vec3f, nrot: vec3f) -> SampledPaint {
-    let w_raw = pow(abs(nrot), vec3f(12.0));
-    let w_normalized = w_raw / dot(w_raw, vec3f(1.0));
-    let weights = w_normalized * smoothstep(vec3f(0.0001), vec3f(0.001), w_normalized);
-    let w = weights / dot(weights, vec3f(1.0));
-    let x = project_paint_tile(p.zy + vec2f(0.13, 0.37), w.x);
-    let y = project_paint_tile(p.xz + vec2f(0.51, 0.23), w.y);
-    let z = project_paint_tile(p.xy, w.z);
-    let ar = x.albedo_rough * w.x + y.albedo_rough * w.y + z.albedo_rough * w.z;
-    let mk = x.aniso_data * w.x + y.aniso_data * w.y + z.aniso_data * w.z;
-    let nh_x = x.normal_height;
-    let nh_y = y.normal_height;
-    let nh_z = z.normal_height;
+    let uv_x = vec2<f32>(p.z, p.y) + vec2<f32>(0.13, 0.37);
+    let dx_x = vec2<f32>(dpx.z, dpx.y);
+    let dy_x = vec2<f32>(dpy.z, dpy.y);
+
+    let uv_y = vec2<f32>(p.x, p.z) + vec2<f32>(0.51, 0.23);
+    let dx_y = vec2<f32>(dpx.x, dpx.z);
+    let dy_y = vec2<f32>(dpy.x, dpy.z);
+
+    let uv_z = vec2<f32>(p.x, p.y);
+    let dx_z = vec2<f32>(dpx.x, dpx.y);
+    let dy_z = vec2<f32>(dpy.x, dpy.y);
+
+    let ar_x = textureSampleGrad(paint_tex, paint_sampler, uv_x, dx_x, dy_x);
+    let ar_y = textureSampleGrad(paint_tex, paint_sampler, uv_y, dx_y, dy_y);
+    let ar_z = textureSampleGrad(paint_tex, paint_sampler, uv_z, dx_z, dy_z);
+    let ar = ar_x * w.x + ar_y * w.y + ar_z * w.z;
+
+    let nh_x = textureSampleGrad(paint_normal_tex, paint_sampler, uv_x, dx_x, dy_x);
+    let nh_y = textureSampleGrad(paint_normal_tex, paint_sampler, uv_y, dx_y, dy_y);
+    let nh_z = textureSampleGrad(paint_normal_tex, paint_sampler, uv_z, dx_z, dy_z);
+
+    let mk_x = textureSampleGrad(paint_mask_tex, paint_sampler, uv_x, dx_x, dy_x);
+    let mk_y = textureSampleGrad(paint_mask_tex, paint_sampler, uv_y, dx_y, dy_y);
+    let mk_z = textureSampleGrad(paint_mask_tex, paint_sampler, uv_z, dx_z, dy_z);
+    let mk = mk_x * w.x + mk_y * w.y + mk_z * w.z;
 
     let s_x = (nh_x.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
     let s_y = (nh_y.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
@@ -981,29 +994,8 @@ fn defect_profile(
     return DefectProfile(height, slope, pin);
 }
 
-fn eval_paint_defects_3d(
-    ng: vec3<f32>,
-    nrot: vec3<f32>,
-    scale: f32,
-    prob: f32,
-    seed: vec3<i32>,
-    px_size: f32
-) -> Defect3DResult {
-    let px_cell = px_size * scale;
-    let aa_fade = 1.0 - smoothstep(0.16, 0.50, px_cell);
-    if (aa_fade < 0.004) {
-        return Defect3DResult(vec3<f32>(0.0), 0.0, 0.0);
-    }
-
-    let g_tan_raw = vec3<f32>(0.0, -1.0, 0.0) - ng * (-ng.y);
-    let g_tan_len = length(g_tan_raw);
-    let grav_slope = clamp(g_tan_len, 0.0, 1.0);
-    let s_flow = mix(0.34, 1.0, grav_slope);
-    let fallback_t = normalize(vec3<f32>(1.0, 0.0, 0.0) - ng * ng.x + vec3<f32>(0.0, 0.0, 1e-4));
-    let down_tan = select(fallback_t, g_tan_raw / max(g_tan_len, 1e-4), g_tan_len > 0.02);
-    let side_tan = normalize(cross(ng, down_tan));
-
-    let p = nrot * scale;
+fn tile_paint_defects(pos: vec3f, period: i32, prob: f32, seed: vec3i) -> Defect3DResult {
+    let p = pos * f32(period);
     let i = floor(p);
     let f = p - i;
     let ii = vec3<i32>(i);
@@ -1020,7 +1012,9 @@ fn eval_paint_defects_3d(
             for (var x: i32 = -1; x <= 1; x++) {
                 let off_i = vec3<i32>(x, y, z);
                 let cell = ii + off_i;
-                let key = vec3f(cell + seed);
+                // Only the in-plane lattice is periodic; depth still selects a slice.
+                let wrapped = vec2i(vec2u(cell.xy + period * 256) % vec2u(u32(period)));
+                let key = vec3f(vec3i(wrapped, cell.z) + seed);
                 let rnd = dh_hash31(key);
                 if (rnd > prob) { continue; }
 
@@ -1034,29 +1028,21 @@ fn eval_paint_defects_3d(
                 let one_m_u = 1.0 - u_cut;
                 let win = one_m_u * one_m_u;
 
-                let rad_raw = select(
+                let rad = select(
                     mix(0.120, 0.205, h3.y),
                     mix(0.140, 0.220, h3.y),
                     kind >= 0.48
                 );
-                let rad = max(rad_raw, px_cell * 0.85);
-                let ratio = clamp(rad_raw / rad, 0.0, 1.0);
-                let gain = ratio * ratio * aa_fade;
-                if (gain < 0.004) { continue; }
-
                 let ang_j = (h3.z - 0.5) * 0.42;
                 let cj = cos(ang_j);
                 let sj = sin(ang_j);
-                let axis_d = down_tan * cj + side_tan * sj;
-                let perp_d = -down_tan * sj + side_tan * cj;
+                let axis_d = vec2f(sj, -cj);
+                let perp_d = vec2f(cj, sj);
 
-                let s = dot(rel, axis_d);
-                let t = dot(rel, perp_d);
-                let n = dot(rel, ng);
-
-                let profile = defect_profile(vec3f(s, t, n), rad, kind, r_flow, h3.x, rnd, s_flow);
-                let grad_f = profile.slope.x * axis_d + profile.slope.y * perp_d;
-                let amp_mask = mix(0.62, 1.05, fract(rnd * 59.1)) * gain;
+                let local_pos = vec3f(dot(rel.xy, axis_d), dot(rel.xy, perp_d), rel.z);
+                let profile = defect_profile(local_pos, rad, kind, r_flow, h3.x, rnd, 1.0);
+                let grad_f = vec3f(profile.slope.x * axis_d + profile.slope.y * perp_d, 0);
+                let amp_mask = mix(0.62, 1.05, fract(rnd * 59.1));
                 let amp_h = amp_mask * rad;
                 acc_pin = max(acc_pin, clamp(profile.pin * amp_mask * 0.62, 0.0, 1.0));
 
@@ -1067,38 +1053,39 @@ fn eval_paint_defects_3d(
         }
     }
 
-    let tangent_grad = acc_grad - ng * dot(acc_grad, ng);
+    let tangent_grad = vec3f(acc_grad.xy, 0);
     let g_len = length(tangent_grad);
     let max_g = 0.44;
     let clamped_grad = select(tangent_grad, tangent_grad * (max_g / max(g_len, 1e-5)), g_len > max_g);
     return Defect3DResult(clamped_grad, clamp(acc_bump, 0.0, 1.0), clamp(acc_pin, 0.0, 1.0));
 }
 
-const MATERIAL_MODEL = MODEL_PAINT;
-
-fn paint_tangent(n: vec3f) -> vec3f {
-    let x = vec3f(1, 0, 0) - n * n.x;
-    let z = vec3f(0, 0, 1) - n * n.z;
-    return normalize(select(x, z, abs(n.x) > 0.99) + vec3f(1e-6, 0, 0));
+fn bake_paint_defects(uv: vec2f) -> Defect3DResult {
+    let p = vec3f(uv.x, 1.0 - uv.y, 0);
+    let medium = tile_paint_defects(p, 9, 0.068, vec3i(19, 47, 83));
+    let small = tile_paint_defects(p + vec3f(0.37, 0.61, 0.19), 18, 0.062, vec3i(107, 29, 61));
+    return Defect3DResult(
+        (medium.grad_obj * 0.33 + small.grad_obj * 0.22) * SPARSE_3D_AMP,
+        (medium.bump_mask * 0.85 + small.bump_mask * 0.68) * SPARSE_3D_AMP,
+        (medium.pin_mask * 0.70 + small.pin_mask * 0.50) * SPARSE_3D_AMP
+    );
 }
 
-fn bake_paint_surface(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
+const MATERIAL_MODEL = MODEL_PAINT;
+
+fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
     let Ng = input.normal;
-    let defects = material_coords(input, params, DEFECT_DOMAIN_M);
-    let P = defects.p;
-    let px_size = defects.footprint;
+    let P = material_coords(input, params, DEFECT_DOMAIN_M).p;
     let uv = material_coords(input, params, PAINT_REPEAT_M);
-    let mat = bake_paint_3d(uv.p, Ng);
+    let mat = sample_paint_3d(uv.p, Ng, uv.dx, uv.dy);
+
+    let gx_obj = vec3<f32>(1.0, 0.0, 0.0) - Ng * Ng.x;
+    let gz_obj = vec3<f32>(0.0, 0.0, 1.0) - Ng * Ng.z;
+    let tu_obj = normalize(select(gx_obj, gz_obj, abs(Ng.x) > 0.99) + vec3<f32>(1e-6, 0.0, 0.0));
 
     let thickness_f = fbm3(P * 1.85 + vec3<f32>(7.3, 14.2, 5.1));
     let relief_mod = mix(0.74, 1.30, smoothstep(0.22, 0.78, thickness_f));
     let relief_gain = mix(1.0, relief_mod, clamp(MACRO_UNEVEN_AMP, 0.0, 1.0));
-
-    let d3_md = eval_paint_defects_3d(Ng, P, 9.5, 0.068, vec3<i32>(19, 47, 83), px_size);
-    let d3_sm = eval_paint_defects_3d(Ng, P + vec3<f32>(0.37, 0.61, 0.19), 18.5, 0.062, vec3<i32>(107, 29, 61), px_size);
-    let d3_dn_obj = (d3_md.grad_obj * 0.33 + d3_sm.grad_obj * 0.22) * SPARSE_3D_AMP;
-    let d3_bump = clamp((d3_md.bump_mask * 0.85 + d3_sm.bump_mask * 0.68) * SPARSE_3D_AMP, 0.0, 1.0);
-    let d3_pin = clamp((d3_md.pin_mask * 0.70 + d3_sm.pin_mask * 0.50) * SPARSE_3D_AMP, 0.0, 1.0);
 
     let w_warp = vec3<f32>(
         fbm3(P * 1.7 + vec3<f32>(3.1, 12.7, 8.4)) - 0.47,
@@ -1110,101 +1097,23 @@ fn bake_paint_surface(input: MaterialInput, params: MaterialParams) -> MaterialS
     let dust_patch = smoothstep(0.46, 0.80, dust_lo * 0.68 + dust_hi * 0.32) * WEAR_DUST_AMP;
     let rub_patch = (1.0 - smoothstep(0.24, 0.50, dust_lo)) * WEAR_DUST_AMP;
 
-    let dn_total_obj = mat.dn_obj * relief_gain + d3_dn_obj;
-    let N = normalize(Ng + dn_total_obj);
+    let N = normalize(Ng + mat.dn_obj * relief_gain);
 
     let total_crevice = clamp(mat.crevice * relief_gain, 0.0, 1.0);
-    let total_pin = clamp(mat.bubble_pin + d3_pin, 0.0, 1.0);
-    let total_bb = clamp(mat.bead_bubble + d3_bump, 0.0, 1.0);
-
-    var albedo = mat.albedo;
-    albedo *= 1.0 - d3_pin * 0.22;
     let dust_col = srgb_to_linear(vec3<f32>(0.215, 0.216, 0.215));
-    albedo = mix(albedo, dust_col, dust_patch * 0.14 * (0.45 + 0.55 * total_crevice));
+    let albedo = mix(mat.albedo, dust_col, dust_patch * 0.14 * (0.45 + 0.55 * total_crevice));
 
     var rough = mat.roughness
               - rub_patch * 0.030
-              - d3_bump * 0.025
-              + dust_patch * 0.095
-              + d3_pin * 0.12;
+              + dust_patch * 0.095;
     rough += (relief_gain - 1.0) * 0.016;
     rough = clamp(rough, 0.47, 0.82);
 
-    var surface = material_surface(params, Ng, albedo, rough, N, paint_tangent(Ng));
-    surface.ao = clamp(mat.ao * (1.0 - d3_pin * 0.14), 0.64, 1.0);
-    surface.specular_ao = clamp(1.0 - total_crevice * 0.52 * CREVICE_AO_STRENGTH - total_pin * 0.22, 0.50, 1.0);
-    surface.specular_mask = (0.74 + 0.05 * total_bb) * mix(1.0, PORE_SPECULAR_RETENTION, mat.pore_coverage);
+    var surface = material_surface(params, Ng, albedo, rough, N, tu_obj);
+    surface.ao = mat.ao;
+    surface.specular_ao = clamp(1.0 - total_crevice * 0.52 * CREVICE_AO_STRENGTH - mat.bubble_pin * 0.22, 0.50, 1.0);
+    surface.specular_mask = (0.74 + 0.05 * mat.bead_bubble) * mix(1.0, PORE_SPECULAR_RETENTION, mat.pore_coverage);
     return surface;
-}
-
-override SURFACE_BOX: bool = false;
-override SURFACE_SCALE: f32 = 1.0;
-
-// @bake-size 3264x2176
-// Six 1024-square faces, with 32 texels of padding on each side.
-const PAINT_GRID = vec2f(3, 2);
-const PAINT_SPAN = 1024.0 / 1088.0;
-
-fn paint_face_derivative(v: vec3f, n: vec3f, radius: f32) -> vec3f {
-    return select((v - n * dot(n, v)) * (SPHERE_RADIUS_M / radius), v * BOX_HALF_SIZE_M, SURFACE_BOX);
-}
-
-fn pack_paint_surface(input: MaterialInput, params: MaterialParams) -> BakeOutput {
-    let s = bake_paint_surface(input, params);
-    return BakeOutput(vec4f(linear_to_srgb(s.albedo), s.roughness),
-        vec4f(((s.normal - input.normal) * 127.0 + 128.0) / 255.0, s.ao),
-        vec4f(s.specular_ao, s.specular_mask, 0, 0));
-}
-
-@fragment
-fn fs_bake(@location(0) uv: vec2f) -> BakeOutput {
-    let cell = vec2f(uv.x, 1.0 - uv.y) * PAINT_GRID;
-    let axis = min(u32(cell.x), 2u);
-    let side = select(-1.0, 1.0, cell.y >= 1.0);
-    let xy = (fract(cell) * 2.0 - 1.0) / PAINT_SPAN;
-    let basis = select(vec3f(0), vec3f(1), vec3u(0, 1, 2) == vec3u(axis));
-    let face = basis * side;
-    let cube = face + basis.zxy * xy.x + basis.yzx * xy.y;
-    let n = select(normalize(cube), face, SURFACE_BOX);
-    let p = select(n * SPHERE_RADIUS_M, clamp(cube, vec3f(-1), vec3f(1)) * BOX_HALF_SIZE_M, SURFACE_BOX);
-    let step = 2.0 * fwidth(uv) * PAINT_GRID / PAINT_SPAN;
-    let dx = paint_face_derivative(basis.zxy * step.x, n, length(cube));
-    let dy = paint_face_derivative(basis.yzx * step.y, n, length(cube));
-    var params = default_material_params();
-    params.scale = SURFACE_SCALE;
-    return pack_paint_surface(MaterialInput(p, n, n, dx, dy, n), params);
-}
-
-fn paint_atlas_gradient(dp: vec3f, cube: vec3f, axis: u32, den: f32) -> vec2f {
-    let dq = select((dp - cube * (sign(cube[axis]) * dp[axis])) / den, dp / BOX_HALF_SIZE_M, SURFACE_BOX);
-    let g = vec2f(dq[(axis + 1u) % 3u], dq[(axis + 2u) % 3u]) * (0.5 * PAINT_SPAN);
-    return g / PAINT_GRID * min(1.0, 0.015 / max(length(g), 1e-8));
-}
-
-fn read_paint_surface(n: vec3f, params: MaterialParams, uv: vec2f, dx: vec2f, dy: vec2f) -> MaterialSurface {
-    let base = textureSampleGrad(paint_tex, paint_sampler, uv, dx, dy);
-    let relief = textureSampleGrad(paint_normal_tex, paint_sampler, uv, dx, dy);
-    let mask = textureSampleGrad(paint_mask_tex, paint_sampler, uv, dx, dy);
-    let normal = normalize(n + (relief.rgb * 255.0 - 128.0) / 127.0);
-    var s = material_surface(params, n, srgb_to_linear(base.rgb), base.a, normal, paint_tangent(n));
-    s.ao = relief.a;
-    s.specular_ao = mask.r;
-    s.specular_mask = mask.g;
-    return s;
-}
-
-fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
-    let n = input.normal;
-    let a = abs(n);
-    let axis = select(select(2u, 1u, a.y >= a.z), 0u, a.x >= max(a.y, a.z));
-    let den = max(abs(input.position[axis]), 1e-8);
-    let cube = select(input.position / den, input.position / BOX_HALF_SIZE_M, SURFACE_BOX);
-    let xy = vec2f(cube[(axis + 1u) % 3u], cube[(axis + 2u) % 3u]);
-    let cell = vec2f(f32(axis), select(0.0, 1.0, n[axis] > 0.0));
-    let uv = (cell + 0.5 + xy * (0.5 * PAINT_SPAN)) / PAINT_GRID;
-    let dx = paint_atlas_gradient(input.dx, cube, axis, den);
-    let dy = paint_atlas_gradient(input.dy, cube, axis, den);
-    return read_paint_surface(n, params, uv, dx, dy);
 }
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -1855,6 +1764,8 @@ struct Uniforms {
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
+const SPHERE_RADIUS_M = 0.300;
+const BOX_HALF_SIZE_M = vec3f(SPHERE_RADIUS_M);
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
