@@ -594,29 +594,23 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{entry:?}: {e:?}"));
                 let mut source = wgsl_include::load_wgsl_with_includes(&entry).unwrap();
                 let stone = entry.starts_with("shaders/materials/terrazzo");
-                let black_paint = entry
-                    .file_stem()
-                    .is_some_and(|s| s == "hammered_black_paint");
-                let (expected, mesh) = match (stone, black_paint) {
-                    (true, _) => ([6720, 4480], include_str!("../examples/terrazzo_mesh.wgsl")),
-                    (_, true) => (
-                        [3264, 2176],
-                        include_str!("../examples/black_paint_mesh.wgsl"),
-                    ),
-                    _ => ([2048; 2], include_str!("../examples/mesh.wgsl")),
-                };
+                let expected = if stone { [6720, 4480] } else { [2048; 2] };
                 assert_eq!(
                     bake_dimensions(&preview, 8192).unwrap(),
                     expected,
                     "{entry:?}"
                 );
-                source.push_str(mesh);
+                source.push_str(if stone {
+                    include_str!("../examples/terrazzo_mesh.wgsl")
+                } else {
+                    include_str!("../examples/mesh.wgsl")
+                });
                 let module = naga::front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{entry:?}: {}", e.emit_to_string(&source)));
                 assert!(module.entry_points.iter().all(|e| matches!(
                     e.name.as_str(),
                     "vs_mesh" | "fs_mesh" | "fs_bake"
-                ) || (stone || black_paint)
+                ) || stone
                     && matches!(e.name.as_str(), "vs_uv" | "fs_uv")));
                 assert_eq!(bake_count(&module).unwrap(), 3, "{entry:?}");
                 assert!(

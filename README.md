@@ -125,9 +125,9 @@ Call `material_input(position, normal, eye - position, light_direction)` in unif
 
 All eight previews run `fs_bake` with a fullscreen triangle passing upward-positive UV at location 0. Generate mipmaps for its three `rgba8unorm` outputs. Bind those textures at group 0 bindings 1, 3 and 4 respectively, with a filtering repeat sampler at binding 2. See [native baking](src/lib.rs).
 
-Terrazzo and hammered black paint bake to padded 3 × 2 surface atlases. Both preview passes use the same `SURFACE_BOX` and `SURFACE_SCALE` overrides. Changing shape or density requires a new bake; camera, rigid rotation and lighting changes reuse the atlas. Scale and offset are bake inputs, not sampling adjustments.
+Terrazzo cuts the original 3D field into a padded 3 × 2 surface atlas. Both preview passes use the same `SURFACE_BOX` and `SURFACE_SCALE` overrides. Changing shape or density requires a new bake; camera, rigid rotation and lighting changes reuse the atlas. Scale and offset are bake inputs, not sampling adjustments.
 
-For arbitrary meshes use [terrazzo_mesh.wgsl](examples/terrazzo_mesh.wgsl) or [black_paint_mesh.wgsl](examples/black_paint_mesh.wgsl) for the corresponding material. Supply non-overlapping UVs at location 3. Run `vs_uv`/`fs_uv` without culling, dilate chart borders into padding before generating mipmaps, then draw with `vs_mesh`/`fs_mesh`. Re-bake when object-space positions, normals or UVs change.
+For arbitrary terrazzo meshes use [terrazzo_mesh.wgsl](examples/terrazzo_mesh.wgsl) instead of the generic example. Supply non-overlapping UVs at location 3. Run `vs_uv`/`fs_uv` without culling, dilate chart borders into padding before generating mipmaps, then draw with `vs_mesh`/`fs_mesh`. Re-bake when object-space positions, normals or UVs change.
 
 ## Built-in Uniforms
 
