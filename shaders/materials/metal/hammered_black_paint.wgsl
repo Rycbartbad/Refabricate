@@ -221,7 +221,7 @@ fn fbm3(p: vec3<f32>) -> f32 {
 const BASE_PAINT_SRGB: vec3<f32> = vec3<f32>(0.150, 0.152, 0.156);
 const BASE_ROUGHNESS: f32        = 0.565;
 const PAINT_REPEAT_M = 0.150;
-const DEFECT_DOMAIN_M = 0.159;
+const MACRO_REPEAT_M = 0.600;
 const NORMAL_PACK_SCALE: f32     = 1.25;
 
 const LUMP_RELIEF_AMP: f32       = 1.16;
@@ -853,18 +853,32 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     );
 
     let albedo_srgb_packed = linear_to_srgb(col_lin);
+    let pore_coverage = smoothstep(-0.0018, 0.0, pore_distance);
+    let total_bb = min(bead_bubble + defects.bump_mask, 1.0);
+    let total_pin = min(bubble_pin + defects.pin_mask, 1.0);
+    let final_ao = max(ao * (1.0 - defects.pin_mask * 0.14), 0.64);
+    let spec_mask = (0.74 + 0.05 * total_bb) * mix(1.0, PORE_SPECULAR_RETENTION, pore_coverage);
+
+    // 宏观漆膜厚薄不均与积灰/擦磨斑（按 MACRO_REPEAT_M = 0.60m 预烘焙，运行时零 fbm3）
+    let p_tex = vec2f(uv.x, 1.0 - uv.y);
+    let thickness_f = clamp(0.47 + (tile_fbm(p_tex + vec2f(0.73, 0.42), 7.0) - 0.47) * 0.78, 0.0, 1.0);
+    let w_warp = vec2f(
+        tile_fbm(p_tex + vec2f(0.31, 0.27), 6.0) - 0.47,
+        tile_fbm(p_tex + vec2f(0.92, 0.43), 6.0) - 0.47,
+    ) * 0.065;
+    let dust_lo = 0.47 + (tile_fbm(p_tex + w_warp + vec2f(0.15, 0.62), 8.0) - 0.47) * 0.78;
+    let dust_hi = 0.47 + (tile_fbm(p_tex + w_warp * 1.3 + vec2f(0.71, 0.98), 26.0) - 0.47) * 0.78;
+    let dust_field = clamp(dust_lo * 0.68 + dust_hi * 0.32, 0.0, 1.0);
 
     var out: BakeOutput;
     out.albedo_rough = vec4<f32>(albedo_srgb_packed, rough);
     out.normal_height = vec4<f32>(
-        clamp((slope + defects.grad_obj.xy) * NORMAL_PACK_SCALE, vec2f(-1.0), vec2f(1.0)) * 0.5 + 0.5,
-        // Spare channel: pore coverage for specular attenuation.
-        smoothstep(-0.0018, 0.0, pore_distance),
-        clamp(pore.height, 0.0, 1.0)
+        clamp((slope + defects.grad_obj.xy) * NORMAL_PACK_SCALE, vec2f(-1.0), vec2f(1.0)) * (127.0 / 255.0) + 128.0 / 255.0,
+        thickness_f,
+        dust_field
     );
-    // Mask RGBA: crevice, bead/blister coverage, pinhole, AO.
-    out.aniso_data = vec4f(crevice, min(bead_bubble + defects.bump_mask, 1.0),
-        min(bubble_pin + defects.pin_mask, 1.0), max(ao * (1.0 - defects.pin_mask * 0.14), 0.64));
+    // Mask RGBA: crevice, pinhole, AO, precomputed specular_mask.
+    out.aniso_data = vec4f(crevice, total_pin, final_ao, spec_mask);
     return out;
 }
 
@@ -874,58 +888,69 @@ struct SampledPaint {
     roughness: f32,
     dn_obj: vec3<f32>,
     crevice: f32,
-    bead_bubble: f32,
     bubble_pin: f32,
     ao: f32,
-    pore_coverage: f32,
+    specular_mask: f32,
+    thickness_f: f32,
+    dust_field: f32,
 };
 
 fn sample_paint_3d(p: vec3<f32>, nrot: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> SampledPaint {
     let w_raw = pow(abs(nrot), vec3<f32>(12.0));
-    let w = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 0.0001);
+    let w_norm = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 0.0001);
+    let w_cut = w_norm * smoothstep(vec3<f32>(0.0001), vec3<f32>(0.001), w_norm);
+    let w = w_cut / max(w_cut.x + w_cut.y + w_cut.z, 0.0001);
 
-    let uv_x = vec2<f32>(p.z, p.y) + vec2<f32>(0.13, 0.37);
-    let dx_x = vec2<f32>(dpx.z, dpx.y);
-    let dy_x = vec2<f32>(dpy.z, dpy.y);
-
-    let uv_y = vec2<f32>(p.x, p.z) + vec2<f32>(0.51, 0.23);
-    let dx_y = vec2<f32>(dpx.x, dpx.z);
-    let dy_y = vec2<f32>(dpy.x, dpy.z);
-
-    let uv_z = vec2<f32>(p.x, p.y);
-    let dx_z = vec2<f32>(dpx.x, dpx.y);
-    let dy_z = vec2<f32>(dpy.x, dpy.y);
-
-    let ar_x = textureSampleGrad(paint_tex, paint_sampler, uv_x, dx_x, dy_x);
-    let ar_y = textureSampleGrad(paint_tex, paint_sampler, uv_y, dx_y, dy_y);
-    let ar_z = textureSampleGrad(paint_tex, paint_sampler, uv_z, dx_z, dy_z);
-    let ar = ar_x * w.x + ar_y * w.y + ar_z * w.z;
-
-    let nh_x = textureSampleGrad(paint_normal_tex, paint_sampler, uv_x, dx_x, dy_x);
-    let nh_y = textureSampleGrad(paint_normal_tex, paint_sampler, uv_y, dx_y, dy_y);
-    let nh_z = textureSampleGrad(paint_normal_tex, paint_sampler, uv_z, dx_z, dy_z);
-
-    let mk_x = textureSampleGrad(paint_mask_tex, paint_sampler, uv_x, dx_x, dy_x);
-    let mk_y = textureSampleGrad(paint_mask_tex, paint_sampler, uv_y, dx_y, dy_y);
-    let mk_z = textureSampleGrad(paint_mask_tex, paint_sampler, uv_z, dx_z, dy_z);
-    let mk = mk_x * w.x + mk_y * w.y + mk_z * w.z;
-
-    let s_x = (nh_x.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
-    let s_y = (nh_y.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
-    let s_z = (nh_z.xy * 2.0 - 1.0) / NORMAL_PACK_SCALE;
+    let m_ratio = PAINT_REPEAT_M / MACRO_REPEAT_M;
+    let mp = p * m_ratio;
+    let mdx = dpx * m_ratio;
+    let mdy = dpy * m_ratio;
 
     let gx_obj = vec3<f32>(1.0, 0.0, 0.0) - nrot * nrot.x;
     let gy_obj = vec3<f32>(0.0, 1.0, 0.0) - nrot * nrot.y;
     let gz_obj = vec3<f32>(0.0, 0.0, 1.0) - nrot * nrot.z;
 
-    let dn_x = gz_obj * s_x.x + gy_obj * s_x.y;
-    let dn_y = gx_obj * s_y.x + gz_obj * s_y.y;
-    let dn_z = gx_obj * s_z.x + gy_obj * s_z.y;
-    let dn_obj = dn_x * w.x + dn_y * w.y + dn_z * w.z;
+    var ar = vec4<f32>(0.0);
+    var mk = vec4<f32>(0.0);
+    var dn_obj = vec3<f32>(0.0);
+    var macro_zw = vec2<f32>(0.0);
+
+    if (w.x > 0.0) {
+        let uv_x = vec2<f32>(p.z, p.y) + vec2<f32>(0.13, 0.37);
+        let dx_x = vec2<f32>(dpx.z, dpx.y);
+        let dy_x = vec2<f32>(dpy.z, dpy.y);
+        let nh_x = textureSampleGrad(paint_normal_tex, paint_sampler, uv_x, dx_x, dy_x);
+        let s_x = (nh_x.xy * 255.0 - 128.0) / (127.0 * NORMAL_PACK_SCALE);
+        ar += textureSampleGrad(paint_tex, paint_sampler, uv_x, dx_x, dy_x) * w.x;
+        mk += textureSampleGrad(paint_mask_tex, paint_sampler, uv_x, dx_x, dy_x) * w.x;
+        dn_obj += (gz_obj * s_x.x + gy_obj * s_x.y) * w.x;
+        macro_zw += textureSampleGrad(paint_normal_tex, paint_sampler, vec2<f32>(mp.z, mp.y) + vec2<f32>(0.13, 0.37), vec2<f32>(mdx.z, mdx.y), vec2<f32>(mdy.z, mdy.y)).zw * w.x;
+    }
+    if (w.y > 0.0) {
+        let uv_y = vec2<f32>(p.x, p.z) + vec2<f32>(0.51, 0.23);
+        let dx_y = vec2<f32>(dpx.x, dpx.z);
+        let dy_y = vec2<f32>(dpy.x, dpy.z);
+        let nh_y = textureSampleGrad(paint_normal_tex, paint_sampler, uv_y, dx_y, dy_y);
+        let s_y = (nh_y.xy * 255.0 - 128.0) / (127.0 * NORMAL_PACK_SCALE);
+        ar += textureSampleGrad(paint_tex, paint_sampler, uv_y, dx_y, dy_y) * w.y;
+        mk += textureSampleGrad(paint_mask_tex, paint_sampler, uv_y, dx_y, dy_y) * w.y;
+        dn_obj += (gx_obj * s_y.x + gz_obj * s_y.y) * w.y;
+        macro_zw += textureSampleGrad(paint_normal_tex, paint_sampler, vec2<f32>(mp.x, mp.z) + vec2<f32>(0.51, 0.23), vec2<f32>(mdx.x, mdx.z), vec2<f32>(mdy.x, mdy.z)).zw * w.y;
+    }
+    if (w.z > 0.0) {
+        let uv_z = vec2<f32>(p.x, p.y);
+        let dx_z = vec2<f32>(dpx.x, dpx.y);
+        let dy_z = vec2<f32>(dpy.x, dpy.y);
+        let nh_z = textureSampleGrad(paint_normal_tex, paint_sampler, uv_z, dx_z, dy_z);
+        let s_z = (nh_z.xy * 255.0 - 128.0) / (127.0 * NORMAL_PACK_SCALE);
+        ar += textureSampleGrad(paint_tex, paint_sampler, uv_z, dx_z, dy_z) * w.z;
+        mk += textureSampleGrad(paint_mask_tex, paint_sampler, uv_z, dx_z, dy_z) * w.z;
+        dn_obj += (gx_obj * s_z.x + gy_obj * s_z.y) * w.z;
+        macro_zw += textureSampleGrad(paint_normal_tex, paint_sampler, vec2<f32>(mp.x, mp.y), vec2<f32>(mdx.x, mdx.y), vec2<f32>(mdy.x, mdy.y)).zw * w.z;
+    }
 
     let albedo_lin = srgb_to_linear(clamp(ar.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    let pore_coverage = dot(vec3f(nh_x.z, nh_y.z, nh_z.z), w);
-    return SampledPaint(albedo_lin, ar.a, dn_obj, mk.r, mk.g, mk.b, mk.a, pore_coverage);
+    return SampledPaint(albedo_lin, ar.a, dn_obj, mk.r, mk.g, mk.b, mk.a, macro_zw.x, macro_zw.y);
 }
 
 struct Defect3DResult {
@@ -1075,7 +1100,6 @@ const MATERIAL_MODEL = MODEL_PAINT;
 
 fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSurface {
     let Ng = input.normal;
-    let P = material_coords(input, params, DEFECT_DOMAIN_M).p;
     let uv = material_coords(input, params, PAINT_REPEAT_M);
     let mat = sample_paint_3d(uv.p, Ng, uv.dx, uv.dy);
 
@@ -1083,19 +1107,11 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     let gz_obj = vec3<f32>(0.0, 0.0, 1.0) - Ng * Ng.z;
     let tu_obj = normalize(select(gx_obj, gz_obj, abs(Ng.x) > 0.99) + vec3<f32>(1e-6, 0.0, 0.0));
 
-    let thickness_f = fbm3(P * 1.85 + vec3<f32>(7.3, 14.2, 5.1));
-    let relief_mod = mix(0.74, 1.30, smoothstep(0.22, 0.78, thickness_f));
+    let relief_mod = mix(0.74, 1.30, smoothstep(0.22, 0.78, mat.thickness_f));
     let relief_gain = mix(1.0, relief_mod, clamp(MACRO_UNEVEN_AMP, 0.0, 1.0));
 
-    let w_warp = vec3<f32>(
-        fbm3(P * 1.7 + vec3<f32>(3.1, 12.7, 8.4)) - 0.47,
-        fbm3(P * 1.7 + vec3<f32>(19.2, 4.3, 15.1)) - 0.47,
-        fbm3(P * 1.7 + vec3<f32>(8.9, 21.4, 2.7)) - 0.47,
-    ) * 0.38;
-    let dust_lo = fbm3(P * 2.2 + w_warp + vec3<f32>(11.5, 6.2, 19.3));
-    let dust_hi = fbm3(P * 6.8 + w_warp * 1.3 + vec3<f32>(27.1, 9.8, 4.6));
-    let dust_patch = smoothstep(0.46, 0.80, dust_lo * 0.68 + dust_hi * 0.32) * WEAR_DUST_AMP;
-    let rub_patch = (1.0 - smoothstep(0.24, 0.50, dust_lo)) * WEAR_DUST_AMP;
+    let dust_patch = smoothstep(0.46, 0.80, mat.dust_field) * WEAR_DUST_AMP;
+    let rub_patch = (1.0 - smoothstep(0.24, 0.50, mat.dust_field)) * WEAR_DUST_AMP;
 
     let N = normalize(Ng + mat.dn_obj * relief_gain);
 
@@ -1112,7 +1128,7 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     var surface = material_surface(params, Ng, albedo, rough, N, tu_obj);
     surface.ao = mat.ao;
     surface.specular_ao = clamp(1.0 - total_crevice * 0.52 * CREVICE_AO_STRENGTH - mat.bubble_pin * 0.22, 0.50, 1.0);
-    surface.specular_mask = (0.74 + 0.05 * mat.bead_bubble) * mix(1.0, PORE_SPECULAR_RETENTION, mat.pore_coverage);
+    surface.specular_mask = mat.specular_mask;
     return surface;
 }
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {

@@ -324,15 +324,44 @@ fn evaluate_tile(cfg: TileConfig, input: MaterialInput, params: MaterialParams) 
     let uv = material_coords(input, params, cfg.repeat_m);
     let dx = uv.dx * select(0.8, 1.0, cfg.glazed);
     let dy = uv.dy * select(0.8, 1.0, cfg.glazed);
-    let x = sample_tile(cfg, uv.p.zy, dx.zy, dy.zy);
-    let y = sample_tile(cfg, uv.p.xz, dx.xz, dy.xz);
-    let z = sample_tile(cfg, uv.p.xy, dx.xy, dy.xy);
     let n = input.normal;
-    let w = pow(abs(n), vec3f(select(28.0, 10.0, cfg.glazed)));
-    let weights = w / (w.x + w.y + w.z);
-    let base = x.base * weights.x + y.base * weights.y + z.base * weights.z;
-    let mask = dot(vec3f(x.mask, y.mask, z.mask), weights);
-    let slope = plane_vector(x.slope, y.slope, z.slope, weights);
+    let w_raw = pow(abs(n), vec3f(select(28.0, 10.0, cfg.glazed)));
+    let w_norm = w_raw / (w_raw.x + w_raw.y + w_raw.z);
+    let w_cut = w_norm * smoothstep(vec3f(0.0001), vec3f(0.001), w_norm);
+    let weights = w_cut / (w_cut.x + w_cut.y + w_cut.z);
+
+    var base = vec4f(0.0);
+    var mask = 0.0;
+    var sx = vec2f(0.0);
+    var sy = vec2f(0.0);
+    var sz = vec2f(0.0);
+    var lx = vec2f(0.0);
+    var ly = vec2f(0.0);
+    var lz = vec2f(0.0);
+
+    if (weights.x > 0.0) {
+        let x = sample_tile(cfg, uv.p.zy, dx.zy, dy.zy);
+        base += x.base * weights.x;
+        mask += x.mask * weights.x;
+        sx = x.slope;
+        lx = x.lip;
+    }
+    if (weights.y > 0.0) {
+        let y = sample_tile(cfg, uv.p.xz, dx.xz, dy.xz);
+        base += y.base * weights.y;
+        mask += y.mask * weights.y;
+        sy = y.slope;
+        ly = y.lip;
+    }
+    if (weights.z > 0.0) {
+        let z = sample_tile(cfg, uv.p.xy, dx.xy, dy.xy);
+        base += z.base * weights.z;
+        mask += z.mask * weights.z;
+        sz = z.slope;
+        lz = z.lip;
+    }
+
+    let slope = plane_vector(sx, sy, sz, weights);
     let normal = normalize(n + slope - n * dot(n, slope));
     let tangent = surface_tangent(n, vec3f(1, 0, 0));
     var surface = material_surface(params, n, base.rgb, base.a, normal, tangent);
@@ -340,7 +369,7 @@ fn evaluate_tile(cfg: TileConfig, input: MaterialInput, params: MaterialParams) 
     surface.specular_mask = mask;
 
     // Only the incident direction and visibility fade depend on the current frame.
-    let lip = plane_vector(x.lip, y.lip, z.lip, weights);
+    let lip = plane_vector(lx, ly, lz, weights);
     let light = input.light - n * dot(n, input.light);
     let view_aa = smoothstep(0.10, 0.28, dot(n, input.view));
     let limit = select(0.005, 0.004, cfg.glazed);

@@ -17,7 +17,7 @@
     "id": 2,
     "title": "Stone Herringbone Paving Brick",
     "cat": "stone",
-    "img": "",
+    "img": "images/herringbone_paving_brick.webp",
     "src": "shaders/materials/stone/herringbone_paving_brick.wgsl"
   },
   {

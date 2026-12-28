@@ -238,6 +238,7 @@ fn fbm3(p: vec3<f32>) -> f32 {
 const WALES: f32 = 96.0;    // 纵行数量（每线圈 ~21px，保证 2048 贴图锐利清晰）
 const COURSES: f32 = 96.0;  // 横列数量（整数保证无缝平铺）
 const STITCH_PITCH_M = 0.001;
+const WEAR_REPEAT_M = 0.480; // 大尺度磨损低频查表周期（米，避免 96mm 平铺重复且运行时零 fbm3）
 
 // 计算点到线段的最短距离与切线参数，用于构造真实 V 字针织线圈臂
 struct SegHit {
@@ -391,16 +392,18 @@ fn fs_bake(@location(0) uv: vec2<f32>) -> BakeOutput {
     col *= mix(0.68, 1.04, j.ao);
     col *= 0.96 + 0.08 * j.fiber_twist * j.loop_mask;
 
-    // 干爽哑光织物粗糙度（大尺度磨损与稀疏浮尘移到 fs_main 3D 非周期空间计算，避免平铺重复点阵）
+    // 干爽哑光织物粗糙度（大尺度磨损写入 normal_height.a 低频查表，稀疏浮尘由运行时单次哈希生成）
     let sparkle = tile_noise(uv + vec2<f32>(0.31, 0.83), 256.0);
     let glint = smoothstep(0.78, 0.96, sparkle) * 0.16;
     let rough_top = 0.66 - (j.fiber_twist - 0.5) * 0.06 - glint;
     let rough = clamp(mix(0.86, rough_top, j.loop_mask), 0.38, 0.94);
 
     let t_normal = normalize(vec3<f32>(j.slope.x, j.slope.y, 1.0));
+    // 利用法线贴图闲置的 alpha 通道预烘焙大尺度磨损噪声场（匹配 3D fbm3 方差分布）
+    let wear_macro = clamp(0.47 + (tile_fbm(vec2<f32>(uv.x, 1.0 - uv.y) + vec2<f32>(0.19, 0.43), 4.0) - 0.47) * 0.78, 0.0, 1.0);
     var out: BakeOutput;
     out.albedo_rough = vec4<f32>(col, rough);
-    out.normal_height = vec4<f32>(t_normal * 0.5 + 0.5, j.height);
+    out.normal_height = vec4<f32>(t_normal * 0.5 + 0.5, wear_macro);
     // Double angle keeps opposite fiber directions equivalent during mip filtering.
     let d = j.fiber_dir;
     let axis = vec2<f32>(d.x * d.x - d.y * d.y, 2.0 * d.x * d.y);
@@ -415,6 +418,7 @@ struct Material {
     fiber_obj: vec3<f32>,
     aniso_mask: f32,
     ao: f32,
+    wear: f32,
 };
 
 fn fiber_axis(encoded: vec2<f32>) -> vec2<f32> {
@@ -424,19 +428,58 @@ fn fiber_axis(encoded: vec2<f32>) -> vec2<f32> {
 }
 
 fn sample_cloth_3d(p: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> Material {
-    let w = pow(abs(n), vec3<f32>(10.0));
-    let weights = w / (w.x + w.y + w.z);
+    let w_raw = pow(abs(n), vec3<f32>(10.0));
+    let w_norm = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 0.0001);
+    let w_cut = w_norm * smoothstep(vec3<f32>(0.0001), vec3<f32>(0.001), w_norm);
+    let weights = w_cut / max(w_cut.x + w_cut.y + w_cut.z, 0.0001);
 
-    let ar = textureSampleGrad(cloth_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy) * weights.x
-           + textureSampleGrad(cloth_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz) * weights.y
-           + textureSampleGrad(cloth_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
-    let normal = projected_normal(cloth_normal_tex, cloth_sampler, p, dpx, dpy, n, weights, 1.0);
-    let x = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy);
-    let y = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz);
-    let z = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy);
-    let ad = x * weights.x + y * weights.y + z * weights.z;
-    let fiber = plane_vector(fiber_axis(x.xy), fiber_axis(y.xy), fiber_axis(z.xy), weights);
-    return Material(ar.rgb, ar.a, normal, surface_tangent(normal, fiber), ad.b, ad.a);
+    let m_ratio = (STITCH_PITCH_M * WALES) / WEAR_REPEAT_M;
+    let mp = p * m_ratio;
+    let mdx = dpx * m_ratio;
+    let mdy = dpy * m_ratio;
+
+    var ar = vec4<f32>(0.0);
+    var ad = vec4<f32>(0.0);
+    var sx = vec2<f32>(0.0);
+    var sy = vec2<f32>(0.0);
+    var sz = vec2<f32>(0.0);
+    var fx = vec2<f32>(0.0);
+    var fy = vec2<f32>(0.0);
+    var fz = vec2<f32>(0.0);
+    var wear: f32 = 0.0;
+
+    if (weights.x > 0.0) {
+        ar += textureSampleGrad(cloth_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy) * weights.x;
+        let nx = textureSampleGrad(cloth_normal_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy).xyz * 2.0 - 1.0;
+        sx = nx.xy / max(nx.z, 0.01);
+        let ax = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.zy, dpx.zy, dpy.zy);
+        ad += ax * weights.x;
+        fx = fiber_axis(ax.xy);
+        wear += textureSampleGrad(cloth_normal_tex, cloth_sampler, mp.zy + vec2<f32>(0.17, 0.31), mdx.zy, mdy.zy).a * weights.x;
+    }
+    if (weights.y > 0.0) {
+        ar += textureSampleGrad(cloth_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz) * weights.y;
+        let ny = textureSampleGrad(cloth_normal_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz).xyz * 2.0 - 1.0;
+        sy = ny.xy / max(ny.z, 0.01);
+        let ay = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xz, dpx.xz, dpy.xz);
+        ad += ay * weights.y;
+        fy = fiber_axis(ay.xy);
+        wear += textureSampleGrad(cloth_normal_tex, cloth_sampler, mp.xz + vec2<f32>(0.43, 0.19), mdx.xz, mdy.xz).a * weights.y;
+    }
+    if (weights.z > 0.0) {
+        ar += textureSampleGrad(cloth_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy) * weights.z;
+        let nz = textureSampleGrad(cloth_normal_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy).xyz * 2.0 - 1.0;
+        sz = nz.xy / max(nz.z, 0.01);
+        let az = textureSampleGrad(cloth_aniso_tex, cloth_sampler, p.xy, dpx.xy, dpy.xy);
+        ad += az * weights.z;
+        fz = fiber_axis(az.xy);
+        wear += textureSampleGrad(cloth_normal_tex, cloth_sampler, mp.xy, mdx.xy, mdy.xy).a * weights.z;
+    }
+
+    let slope = plane_vector(sx, sy, sz, weights);
+    let normal = normalize(n + (slope - n * dot(n, slope)));
+    let fiber = plane_vector(fx, fy, fz, weights);
+    return Material(ar.rgb, ar.a, normal, surface_tangent(normal, fiber), ad.b, ad.a, wear);
 }
 
 const MATERIAL_MODEL = MODEL_FABRIC;
@@ -447,9 +490,8 @@ fn evaluate_material(input: MaterialInput, params: MaterialParams) -> MaterialSu
     var mat = sample_cloth_3d(uv.p, Ng, uv.dx, uv.dy);
     let P = material_coords(input, params, 0.24).p;
 
-    // 非周期 3D 物体空间的大尺度自然摩擦磨损与细密静电浮尘
-    let wear3 = fbm3(P * 2.1 + vec3<f32>(4.7, 12.1, 2.3));
-    let wear_m3 = smoothstep(0.40, 0.58, wear3);
+    // 低频烘焙磨损查表（零 fbm3）+ 单次哈希稀疏 3D 静电浮尘（96.2% 像素跳过）
+    let wear_m3 = smoothstep(0.40, 0.58, mat.wear);
     mat.roughness = clamp(mat.roughness - wear_m3 * 0.14, 0.28, 0.94);
     mat.albedo *= 1.0 + wear_m3 * 0.12;
     mat.aniso_mask = clamp(mat.aniso_mask + wear_m3 * 0.18, 0.0, 1.0);
